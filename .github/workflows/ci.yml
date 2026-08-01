@@ -40,8 +40,11 @@ jobs:
       - name: Check dependencies for known vulnerabilities
         run: cargo audit --file Cargo.lock --deny warnings
 
+      - name: Install the multi-package Cargo toolchain
+        run: rustup toolchain install 1.90.0 --profile minimal
+
       - name: Assemble publishable crates
-        run: cargo +1.86.0 package --workspace --locked --no-verify
+        run: cargo +1.90.0 package --workspace --locked --no-verify
 
       - name: Smoke-test the local composite action
         uses: ./action

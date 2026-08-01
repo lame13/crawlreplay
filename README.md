@@ -189,9 +189,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ~~~
 
-The CI workflow runs these checks with Rust 1.86, checks dependencies against
-the RustSec advisory database, assembles every crate package, smoke-tests the
-local action, and builds the Docker image. See
+The CI workflow runs compilation and tests with Rust 1.86, checks dependencies
+against the RustSec advisory database, and uses Cargo 1.90 to assemble the
+interdependent workspace crates. It also smoke-tests the local action and
+builds the Docker image. See
 [CONTRIBUTING.md](CONTRIBUTING.md) before adding fixtures or changing report
 contracts.
 
