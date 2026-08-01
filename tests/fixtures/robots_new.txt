@@ -1,0 +1,15 @@
+User-Agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /private/
+Disallow: /catalog/
+
+User-Agent: Googlebot
+Allow: /catalog/widgets
+Disallow: /catalog/
+Disallow: /admin/
+
+User-Agent: bingbot
+Allow: /
+Disallow: /admin/
+Disallow: /catalog/parts

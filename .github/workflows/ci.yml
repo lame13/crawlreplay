@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install the minimum Rust toolchain
+        run: rustup toolchain install 1.86.0 --profile minimal --component clippy,rustfmt
+
+      - name: Check formatting
+        run: cargo +1.86.0 fmt --all -- --check
+
+      - name: Check code and tests with Clippy
+        run: cargo +1.86.0 clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo +1.86.0 test --workspace --locked
+
+      - name: Install the dependency audit tool
+        run: cargo install cargo-audit --version 0.22.2 --locked
+
+      - name: Check dependencies for known vulnerabilities
+        run: cargo audit --file Cargo.lock --deny warnings
+
+      - name: Assemble publishable crates
+        run: cargo +1.86.0 package --workspace --locked --no-verify
+
+      - name: Smoke-test the local composite action
+        uses: ./action
+        with:
+          command: policy
+          old-robots: tests/fixtures/robots_old.txt
+          new-robots: tests/fixtures/robots_new.txt
+          files: tests/fixtures/sample_nginx_json.log
+          format: json
+
+  container:
+    name: Container smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build --tag crawlreplay-ci:${{ github.sha }} .
+
+      - name: Run the binary
+        run: docker run --rm crawlreplay-ci:${{ github.sha }} --version

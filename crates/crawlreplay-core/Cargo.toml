@@ -1,0 +1,23 @@
+[package]
+name = "crawlreplay-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Domain types, policy/release comparisons for crawlreplay"
+documentation = "https://docs.rs/crawlreplay-core"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+sha2 = { workspace = true }
+scraper = { workspace = true }
+tokio = { workspace = true }
+once_cell = { workspace = true }
+ipnet = { workspace = true }

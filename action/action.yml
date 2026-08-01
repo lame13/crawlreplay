@@ -1,0 +1,169 @@
+name: crawlreplay
+
+description: "Check crawler-policy or release changes from access logs without exposing query values"
+
+inputs:
+  command:
+    description: "Check to run: policy or release"
+    required: true
+  old-robots:
+    description: "Old robots.txt path for a policy check"
+    required: false
+  new-robots:
+    description: "New robots.txt path for a policy check"
+    required: false
+  files:
+    description: "Log paths, one per line"
+    required: true
+  format:
+    description: "Report format: terminal, json, markdown, or sarif"
+    required: false
+    default: "terminal"
+  drop-client-ip:
+    description: "Discard client IP addresses as soon as they are no longer needed"
+    required: false
+    default: "true"
+  origin:
+    description: "Candidate origin for a release check"
+    required: false
+  baseline-origin:
+    description: "Public baseline origin for a release check"
+    required: false
+  concurrency:
+    description: "Maximum number of URLs checked at once"
+    required: false
+    default: "10"
+  timeout:
+    description: "Total timeout for each HTTP request, in seconds"
+    required: false
+    default: "30"
+  requests-per-second:
+    description: "Maximum request starts per second for baseline and candidate traffic; 0 disables the limit"
+    required: false
+    default: "10.0"
+  max-urls:
+    description: "Optional maximum number of unique URLs to check"
+    required: false
+  seed:
+    description: "Deterministic sampling seed"
+    required: false
+    default: "42"
+  allow-private:
+    description: "Allow the named candidate origin to resolve to a private address"
+    required: false
+    default: "false"
+  replay-query-values:
+    description: "Replay original query values to both origins; may expose sensitive data"
+    required: false
+    default: "false"
+  thresholds:
+    description: "Optional threshold configuration path"
+    required: false
+
+runs:
+  using: "composite"
+  steps:
+    - name: Build crawlreplay
+      shell: bash
+      env:
+        CARGO_TERM_COLOR: always
+      run: |
+        set -euo pipefail
+        if ! command -v cargo >/dev/null 2>&1; then
+          echo "crawlreplay needs Rust 1.86 or newer. GitHub-hosted runners include Rust; self-hosted runners must install it first." >&2
+          exit 2
+        fi
+
+        install_root="${RUNNER_TEMP}/crawlreplay-action"
+        cargo install \
+          --force \
+          --locked \
+          --path "${GITHUB_ACTION_PATH}/.." \
+          --root "${install_root}"
+        echo "CRAWLREPLAY_BIN=${install_root}/bin/crawlreplay" >> "${GITHUB_ENV}"
+
+    - name: Run crawlreplay check
+      shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_OLD_ROBOTS: ${{ inputs.old-robots }}
+        INPUT_NEW_ROBOTS: ${{ inputs.new-robots }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_DROP_CLIENT_IP: ${{ inputs.drop-client-ip }}
+        INPUT_ORIGIN: ${{ inputs.origin }}
+        INPUT_BASELINE_ORIGIN: ${{ inputs.baseline-origin }}
+        INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        INPUT_REQUESTS_PER_SECOND: ${{ inputs.requests-per-second }}
+        INPUT_MAX_URLS: ${{ inputs.max-urls }}
+        INPUT_SEED: ${{ inputs.seed }}
+        INPUT_ALLOW_PRIVATE: ${{ inputs.allow-private }}
+        INPUT_REPLAY_QUERY_VALUES: ${{ inputs.replay-query-values }}
+        INPUT_THRESHOLDS: ${{ inputs.thresholds }}
+      run: |
+        set -euo pipefail
+        args=()
+
+        for boolean_input in \
+          "drop-client-ip=${INPUT_DROP_CLIENT_IP}" \
+          "allow-private=${INPUT_ALLOW_PRIVATE}" \
+          "replay-query-values=${INPUT_REPLAY_QUERY_VALUES}"; do
+          case "${boolean_input#*=}" in
+            true|false) ;;
+            *)
+              echo "${boolean_input%%=*} must be true or false." >&2
+              exit 2
+              ;;
+          esac
+        done
+
+        case "${INPUT_COMMAND}" in
+          policy)
+            if [[ -z "${INPUT_OLD_ROBOTS}" || -z "${INPUT_NEW_ROBOTS}" ]]; then
+              echo "A policy check needs both old-robots and new-robots." >&2
+              exit 2
+            fi
+            args=(policy --old "${INPUT_OLD_ROBOTS}" --new "${INPUT_NEW_ROBOTS}")
+            ;;
+          release)
+            if [[ -z "${INPUT_ORIGIN}" || -z "${INPUT_BASELINE_ORIGIN}" ]]; then
+              echo "A release check needs both origin and baseline-origin." >&2
+              exit 2
+            fi
+            args=(
+              release
+              --origin "${INPUT_ORIGIN}"
+              --baseline-origin "${INPUT_BASELINE_ORIGIN}"
+              --concurrency "${INPUT_CONCURRENCY}"
+              --timeout "${INPUT_TIMEOUT}"
+              --requests-per-second "${INPUT_REQUESTS_PER_SECOND}"
+              --seed "${INPUT_SEED}"
+            )
+            [[ -n "${INPUT_MAX_URLS}" ]] && args+=(--max-urls "${INPUT_MAX_URLS}")
+            [[ "${INPUT_ALLOW_PRIVATE}" == "true" ]] && args+=(--allow-private)
+            [[ "${INPUT_REPLAY_QUERY_VALUES}" == "true" ]] && args+=(--replay-query-values)
+            ;;
+          *)
+            echo "command must be policy or release." >&2
+            exit 2
+            ;;
+        esac
+
+        args+=(--format "${INPUT_FORMAT}")
+        args+=("--drop-client-ip=${INPUT_DROP_CLIENT_IP}")
+        [[ -n "${INPUT_THRESHOLDS}" ]] && args+=(--thresholds "${INPUT_THRESHOLDS}")
+        args+=(--)
+
+        file_count=0
+        while IFS= read -r file; do
+          [[ -z "${file}" ]] && continue
+          args+=("${file}")
+          file_count=$((file_count + 1))
+        done <<< "${INPUT_FILES}"
+        if [[ "${file_count}" -eq 0 ]]; then
+          echo "files must contain at least one log path." >&2
+          exit 2
+        fi
+
+        "${CRAWLREPLAY_BIN}" "${args[@]}"

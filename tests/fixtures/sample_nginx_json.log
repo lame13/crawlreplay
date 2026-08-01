@@ -1,0 +1,3 @@
+{"time_local":"10/Oct/2023:13:55:36 +0000","remote_addr":"192.168.1.1","request_method":"GET","request_uri":"/catalog/widgets?id=123","status":200,"body_bytes_sent":2326,"http_user_agent":"Googlebot/2.1","http_referer":"-","server_name":"example.com"}
+{"time_local":"10/Oct/2023:13:55:37 +0000","remote_addr":"192.168.1.2","request_method":"GET","request_uri":"/catalog/parts?page=2","status":200,"body_bytes_sent":1892,"http_user_agent":"bingbot/2.0","http_referer":"-","server_name":"example.com"}
+{"time_local":"10/Oct/2023:13:55:38 +0000","remote_addr":"192.168.1.3","request_method":"GET","request_uri":"/admin/dashboard","status":200,"body_bytes_sent":4521,"http_user_agent":"GPTBot/1.0","http_referer":"-","server_name":"example.com"}

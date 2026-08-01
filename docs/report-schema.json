@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "crawlreplay JSON Report",
+  "description": "Schema for crawlreplay --format json output.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "description": "Report schema version.",
+      "const": "1.0.0"
+    },
+    "tool_version": {
+      "type": "string",
+      "description": "crawlreplay semantic version that produced this report."
+    },
+    "summary": {
+      "type": "object",
+      "properties": {
+        "total_findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_severity": {
+          "type": "object",
+          "properties": {
+            "info": { "type": "integer", "minimum": 0 },
+            "warning": { "type": "integer", "minimum": 0 },
+            "error": { "type": "integer", "minimum": 0 },
+            "critical": { "type": "integer", "minimum": 0 }
+          },
+          "required": ["info", "warning", "error", "critical"],
+          "additionalProperties": false
+        },
+        "by_rule": {
+          "type": "object",
+          "description": "Map of rule_id to finding count.",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "required": ["total_findings", "by_severity", "by_rule"],
+      "additionalProperties": false
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "description": "Stable rule identifier (e.g. 'newly_blocked', 'status_regression')."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "Deterministic fingerprint for deduplication."
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["Info", "Warning", "Error", "Critical"]
+          },
+          "crawler": {
+            "type": ["string", "null"],
+            "description": "Crawler family associated with this finding."
+          },
+          "url": {
+            "type": "string",
+            "description": "The affected URL."
+          },
+          "before": {
+            "type": ["string", "null"],
+            "description": "Evidence before the change."
+          },
+          "after": {
+            "type": ["string", "null"],
+            "description": "Evidence after the change."
+          },
+          "explanation": {
+            "type": "string",
+            "description": "Human-readable explanation."
+          },
+          "source_refs": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "sort_key": {
+            "type": "string",
+            "description": "Deterministic sort key for stable output ordering."
+          },
+          "request_count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of requests this finding represents."
+          }
+        },
+        "required": [
+          "rule_id", "fingerprint", "severity", "url",
+          "explanation", "source_refs", "sort_key", "request_count"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "exit_decision": {
+      "type": "string",
+      "enum": ["no_findings", "pass", "threshold_exceeded", "network_failure"],
+      "description": "Outcome of the run."
+    }
+  },
+  "required": ["schema_version", "tool_version", "summary", "findings", "exit_decision"],
+  "additionalProperties": false
+}

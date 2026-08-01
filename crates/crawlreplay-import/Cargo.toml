@@ -1,0 +1,21 @@
+[package]
+name = "crawlreplay-import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Streaming log parsers and normalization for crawlreplay"
+documentation = "https://docs.rs/crawlreplay-import"
+
+[dependencies]
+crawlreplay-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+regex = { workspace = true }
+flate2 = { workspace = true }
+url = { workspace = true }
+once_cell = { workspace = true }

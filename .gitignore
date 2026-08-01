@@ -1,0 +1,15 @@
+# Local planning documents.
+/IDEA.md
+/PLAN.md
+
+# Rust build artifacts.
+/target/
+
+# OS metadata.
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo

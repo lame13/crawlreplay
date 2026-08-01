@@ -1,0 +1,20 @@
+{
+  "fail": {
+    "newly_blocked": {
+      "identity": "verified",
+      "unique_urls": 1
+    },
+    "status_regression": {
+      "weighted_requests": 100
+    },
+    "newly_noindex": {
+      "unique_urls": 1
+    }
+  },
+  "severity_overrides": [
+    {
+      "rule_id": "schema_type_removed",
+      "severity": "warning"
+    }
+  ]
+}

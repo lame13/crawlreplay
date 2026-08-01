@@ -1,0 +1,12 @@
+User-Agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /private/
+
+User-Agent: Googlebot
+Allow: /
+Disallow: /admin/
+
+User-Agent: bingbot
+Allow: /
+Disallow: /admin/
