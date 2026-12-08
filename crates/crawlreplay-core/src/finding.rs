@@ -102,4 +102,7 @@ pub struct Finding {
     pub sort_key: String,
     /// Number of requests this finding represents.
     pub request_count: u64,
+    /// Path cohorts that contain the affected URL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cohorts: Vec<String>,
 }

@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "crawlreplay Baseline Snapshot",
+  "description": "Schema for the JSON document stored by `crawlreplay snapshot create` (normally gzip-compressed).",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "origin": {
+      "type": "string",
+      "format": "uri"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "public_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "request_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "crawlers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "identity": {
+                  "type": "object",
+                  "properties": {
+                    "family": {
+                      "type": "string"
+                    },
+                    "product": {
+                      "type": ["string", "null"]
+                    },
+                    "verdict": {
+                      "type": "string",
+                      "enum": ["Verified", "Claimed", "Spoofed", "Unknown"]
+                    },
+                    "verification_method": {
+                      "type": ["string", "null"]
+                    },
+                    "evidence_timestamp": {
+                      "type": ["string", "null"]
+                    },
+                    "registry_version": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": [
+                    "family",
+                    "product",
+                    "verdict",
+                    "verification_method",
+                    "evidence_timestamp",
+                    "registry_version"
+                  ],
+                  "additionalProperties": false
+                },
+                "request_count": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": ["identity", "request_count"],
+              "additionalProperties": false
+            }
+          },
+          "observation": {
+            "anyOf": [
+              { "$ref": "#/$defs/release_observation" },
+              { "type": "null" }
+            ]
+          },
+          "error": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": [
+          "public_url",
+          "request_count",
+          "crawlers",
+          "observation",
+          "error"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["schema_version", "tool_version", "origin", "entries"],
+  "additionalProperties": false,
+  "$defs": {
+    "release_observation": {
+      "type": "object",
+      "properties": {
+        "requested_url": { "type": "string" },
+        "fetch_url": { "type": ["string", "null"] },
+        "method": { "type": "string" },
+        "status": { "type": ["integer", "null"], "minimum": 100, "maximum": 599 },
+        "redirects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/redirect_step" }
+        },
+        "canonical": { "type": ["string", "null"] },
+        "robots_meta": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "x_robots_tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "hreflang": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/hreflang_link" }
+        },
+        "schema_types": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "indexable": { "type": ["boolean", "null"] },
+        "content_fingerprint": { "type": ["string", "null"] },
+        "timing_ms": { "type": ["integer", "null"], "minimum": 0 },
+        "error": { "type": ["string", "null"] }
+      },
+      "required": [
+        "requested_url",
+        "fetch_url",
+        "method",
+        "status",
+        "redirects",
+        "canonical",
+        "robots_meta",
+        "x_robots_tags",
+        "hreflang",
+        "schema_types",
+        "indexable",
+        "content_fingerprint",
+        "timing_ms",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "redirect_step": {
+      "type": "object",
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "status": { "type": "integer", "minimum": 300, "maximum": 399 }
+      },
+      "required": ["from", "to", "status"],
+      "additionalProperties": false
+    },
+    "hreflang_link": {
+      "type": "object",
+      "properties": {
+        "lang": { "type": "string" },
+        "href": { "type": "string" }
+      },
+      "required": ["lang", "href"],
+      "additionalProperties": false
+    }
+  }
+}

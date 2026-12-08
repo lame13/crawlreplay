@@ -7,21 +7,24 @@
     "fail": {
       "type": "object",
       "description": "Threshold rules that trigger exit code 1 when exceeded.",
-      "properties": {
-        "newly_blocked": {
-          "$ref": "#/$defs/rule_threshold",
-          "description": "Threshold for newly_blocked findings (policy replay)."
-        },
-        "status_regression": {
-          "$ref": "#/$defs/rule_threshold",
-          "description": "Threshold for status_regression findings (release replay)."
-        },
-        "newly_noindex": {
-          "$ref": "#/$defs/rule_threshold",
-          "description": "Threshold for newly_noindex findings."
-        }
+      "propertyNames": {
+        "enum": [
+          "status_regression",
+          "candidate_failure",
+          "baseline_failure",
+          "redirect_changed",
+          "redirect_chain_grew",
+          "canonical_changed",
+          "canonical_leak",
+          "newly_noindex",
+          "newly_blocked",
+          "newly_allowed",
+          "hreflang_changed",
+          "schema_type_removed",
+          "content_changed"
+        ]
       },
-      "additionalProperties": false
+      "additionalProperties": { "$ref": "#/$defs/rule_threshold" }
     },
     "severity_overrides": {
       "type": "array",
@@ -54,6 +57,10 @@
           "type": "string",
           "description": "Filter findings by crawler label or verdict (e.g. 'Google', 'verified'). Case-insensitive substring match."
         },
+          "cohort": {
+            "type": "string",
+            "description": "Only count findings in this named path cohort. Case-insensitive exact match."
+          },
         "unique_urls": {
           "type": "integer",
           "minimum": 0,
@@ -65,7 +72,11 @@
           "description": "Fail if the total request count for this finding is >= this value."
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["unique_urls"] },
+        { "required": ["weighted_requests"] }
+      ]
     }
   }
 }

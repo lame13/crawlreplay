@@ -16,8 +16,22 @@ pub enum CrawlerFamily {
     Unknown,
 }
 
+impl std::fmt::Display for CrawlerFamily {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Google => formatter.write_str("Google"),
+            Self::Bing => formatter.write_str("Bing"),
+            Self::OpenAi => formatter.write_str("OpenAI"),
+            Self::Anthropic => formatter.write_str("Anthropic"),
+            Self::Perplexity => formatter.write_str("Perplexity"),
+            Self::Other(name) => formatter.write_str(name),
+            Self::Unknown => formatter.write_str("Unknown crawler"),
+        }
+    }
+}
+
 /// The verdict of crawler identity verification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IdentityVerdict {
     /// Authoritative evidence validates the source.
     Verified,
@@ -29,8 +43,19 @@ pub enum IdentityVerdict {
     Unknown,
 }
 
+impl IdentityVerdict {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Claimed => "claimed",
+            Self::Spoofed => "spoofed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Classified and optionally verified crawler identity.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CrawlerIdentity {
     pub family: CrawlerFamily,
     /// Product or purpose when evidence supports it.
@@ -42,6 +67,34 @@ pub struct CrawlerIdentity {
     pub evidence_timestamp: Option<String>,
     /// Version of the matching registry/range data.
     pub registry_version: Option<String>,
+}
+
+impl CrawlerIdentity {
+    pub fn report_label(&self) -> String {
+        match self.product.as_deref() {
+            Some(product) if !product.is_empty() => {
+                format!("{} — {} ({})", self.family, product, self.verdict.label())
+            }
+            _ => format!("{} ({})", self.family, self.verdict.label()),
+        }
+    }
+
+    pub fn key_slug(&self) -> String {
+        self.report_label()
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() {
+                    character.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .split('-')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+    }
 }
 
 /// Crawler UA pattern definition.

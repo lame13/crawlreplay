@@ -1,0 +1,42 @@
+version = 1
+
+[targets]
+baseline_origin = "https://www.example.com"
+candidate_origin = "https://preview.example.net"
+
+[input]
+logs = ["logs/access.log"]
+verified_only = false
+drop_client_ip = true
+since = "2026-10-01T00:00:00+07:00"
+
+[replay]
+max_urls = 500
+seed = 42
+concurrency = 10
+timeout = 30
+requests_per_second = 10.0
+
+[policy]
+old = "robots.production.txt"
+new = "robots.proposed.txt"
+
+[cohorts]
+products = "/products/*"
+articles = "/articles/*"
+
+[reports]
+formats = ["terminal", "json", "html"]
+directory = "crawlreplay-reports"
+
+[thresholds.fail.newly_blocked]
+identity = "verified"
+unique_urls = 1
+
+[thresholds.fail.status_regression]
+cohort = "products"
+weighted_requests = 10
+
+[[thresholds.severity_overrides]]
+rule_id = "schema_type_removed"
+severity = "warning"

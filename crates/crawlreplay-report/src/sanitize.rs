@@ -23,6 +23,15 @@ pub(crate) fn markdown_text(value: &str) -> String {
         .replace('`', "&#96;")
 }
 
+pub(crate) fn html_text(value: &str) -> String {
+    terminal_text(value)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 pub(crate) fn truncate_chars(value: &str, max_chars: usize) -> String {
     let mut characters = value.chars();
     let truncated: String = characters.by_ref().take(max_chars).collect();

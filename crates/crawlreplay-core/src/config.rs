@@ -35,6 +35,7 @@ pub enum OutputFormat {
     Json,
     Markdown,
     Sarif,
+    Html,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

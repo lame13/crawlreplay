@@ -11,8 +11,9 @@ that arbitrary logs or targets are safe.
 - Public baseline sites and candidate deployments receiving replay traffic.
 - CI output consumed by people or other tools.
 
-Access logs, robots.txt files, threshold files, HTML responses, redirects, DNS
-answers, and action inputs are all treated as untrusted.
+Access logs, robots.txt files, manifests, threshold files, snapshot packs,
+HTML responses, redirects, DNS answers, and action inputs are all treated as
+untrusted.
 
 ## Main boundaries and controls
 
@@ -25,6 +26,9 @@ and Markdown metacharacters from untrusted content are escaped. Reports can
 still contain URL paths, query parameter names, crawler user agents, and local
 source-file paths, so report artifacts should receive the same access control
 as the sanitized input set.
+
+HTML reports are self-contained and make no network requests. Every finding
+value is HTML-escaped, and the page uses a restrictive content security policy.
 
 A release check sends only a GET or HEAD request with crawlreplay's own user
 agent. It does not replay cookies, authorization headers, request bodies, or
@@ -43,6 +47,11 @@ bounded.
 `--allow-private` permits private addressing only for the exact candidate
 origin. It does not permit a private baseline or a redirect to another origin.
 This option should be used only for a named service the operator controls.
+
+Baseline snapshot packs are decoded with a 512 MiB expanded-size limit and are
+validated against their schema and origin before use. They contain extracted
+signals rather than page bodies. Treat snapshots as sanitized production
+evidence and protect them accordingly.
 
 Crawler verification compares an observed source address with bundled vendor
 CIDR snapshots for the supported Google common crawlers and Bingbot. A user

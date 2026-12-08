@@ -4,8 +4,11 @@ description: "Check crawler-policy or release changes from access logs without e
 
 inputs:
   command:
-    description: "Check to run: policy or release"
+    description: "Check to run: policy, release, or check"
     required: true
+  manifest:
+    description: "crawlreplay.toml path for command=check"
+    required: false
   old-robots:
     description: "Old robots.txt path for a policy check"
     required: false
@@ -14,9 +17,9 @@ inputs:
     required: false
   files:
     description: "Log paths, one per line"
-    required: true
+    required: false
   format:
-    description: "Report format: terminal, json, markdown, or sarif"
+    description: "Report format: terminal, json, markdown, sarif, or html"
     required: false
     default: "terminal"
   drop-client-ip:
@@ -27,7 +30,10 @@ inputs:
     description: "Candidate origin for a release check"
     required: false
   baseline-origin:
-    description: "Public baseline origin for a release check"
+    description: "Public baseline origin for a release check; use baseline-snapshot instead for offline baseline evidence"
+    required: false
+  baseline-snapshot:
+    description: "Baseline snapshot path created by crawlreplay snapshot create"
     required: false
   concurrency:
     description: "Maximum number of URLs checked at once"
@@ -56,6 +62,22 @@ inputs:
     description: "Replay original query values to both origins; may expose sensitive data"
     required: false
     default: "false"
+  verified-only:
+    description: "Only include verified crawler traffic"
+    required: false
+    default: "false"
+  crawler:
+    description: "Comma-separated crawler family, product, or verdict filters"
+    required: false
+  since:
+    description: "Include requests at or after this RFC 3339 or Nginx timestamp"
+    required: false
+  until:
+    description: "Include requests at or before this RFC 3339 or Nginx timestamp"
+    required: false
+  cohorts:
+    description: "Path cohorts as NAME=PATTERN, one per line"
+    required: false
   thresholds:
     description: "Optional threshold configuration path"
     required: false
@@ -86,6 +108,7 @@ runs:
       shell: bash
       env:
         INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_MANIFEST: ${{ inputs.manifest }}
         INPUT_OLD_ROBOTS: ${{ inputs.old-robots }}
         INPUT_NEW_ROBOTS: ${{ inputs.new-robots }}
         INPUT_FILES: ${{ inputs.files }}
@@ -93,6 +116,7 @@ runs:
         INPUT_DROP_CLIENT_IP: ${{ inputs.drop-client-ip }}
         INPUT_ORIGIN: ${{ inputs.origin }}
         INPUT_BASELINE_ORIGIN: ${{ inputs.baseline-origin }}
+        INPUT_BASELINE_SNAPSHOT: ${{ inputs.baseline-snapshot }}
         INPUT_CONCURRENCY: ${{ inputs.concurrency }}
         INPUT_TIMEOUT: ${{ inputs.timeout }}
         INPUT_REQUESTS_PER_SECOND: ${{ inputs.requests-per-second }}
@@ -100,6 +124,11 @@ runs:
         INPUT_SEED: ${{ inputs.seed }}
         INPUT_ALLOW_PRIVATE: ${{ inputs.allow-private }}
         INPUT_REPLAY_QUERY_VALUES: ${{ inputs.replay-query-values }}
+        INPUT_VERIFIED_ONLY: ${{ inputs.verified-only }}
+        INPUT_CRAWLER: ${{ inputs.crawler }}
+        INPUT_SINCE: ${{ inputs.since }}
+        INPUT_UNTIL: ${{ inputs.until }}
+        INPUT_COHORTS: ${{ inputs.cohorts }}
         INPUT_THRESHOLDS: ${{ inputs.thresholds }}
       run: |
         set -euo pipefail
@@ -108,7 +137,8 @@ runs:
         for boolean_input in \
           "drop-client-ip=${INPUT_DROP_CLIENT_IP}" \
           "allow-private=${INPUT_ALLOW_PRIVATE}" \
-          "replay-query-values=${INPUT_REPLAY_QUERY_VALUES}"; do
+          "replay-query-values=${INPUT_REPLAY_QUERY_VALUES}" \
+          "verified-only=${INPUT_VERIFIED_ONLY}"; do
           case "${boolean_input#*=}" in
             true|false) ;;
             *)
@@ -117,6 +147,21 @@ runs:
               ;;
           esac
         done
+
+        cohorts=()
+        while IFS= read -r cohort; do
+          [[ -z "${cohort}" ]] && continue
+          cohorts+=(--cohort "${cohort}")
+        done <<< "${INPUT_COHORTS}"
+
+        if [[ "${INPUT_COMMAND}" == "check" ]]; then
+          if [[ -z "${INPUT_MANIFEST}" ]]; then
+            echo "A manifest check needs the manifest input." >&2
+            exit 2
+          fi
+          "${CRAWLREPLAY_BIN}" check "${INPUT_MANIFEST}"
+          exit
+        fi
 
         case "${INPUT_COMMAND}" in
           policy)
@@ -127,29 +172,45 @@ runs:
             args=(policy --old "${INPUT_OLD_ROBOTS}" --new "${INPUT_NEW_ROBOTS}")
             ;;
           release)
-            if [[ -z "${INPUT_ORIGIN}" || -z "${INPUT_BASELINE_ORIGIN}" ]]; then
-              echo "A release check needs both origin and baseline-origin." >&2
+            if [[ -z "${INPUT_ORIGIN}" ]]; then
+              echo "A release check needs origin." >&2
+              exit 2
+            fi
+            if [[ -z "${INPUT_BASELINE_ORIGIN}" && -z "${INPUT_BASELINE_SNAPSHOT}" ]]; then
+              echo "A release check needs baseline-origin or baseline-snapshot." >&2
+              exit 2
+            fi
+            if [[ -n "${INPUT_BASELINE_ORIGIN}" && -n "${INPUT_BASELINE_SNAPSHOT}" ]]; then
+              echo "Use either baseline-origin or baseline-snapshot, not both." >&2
               exit 2
             fi
             args=(
               release
               --origin "${INPUT_ORIGIN}"
-              --baseline-origin "${INPUT_BASELINE_ORIGIN}"
               --concurrency "${INPUT_CONCURRENCY}"
               --timeout "${INPUT_TIMEOUT}"
               --requests-per-second "${INPUT_REQUESTS_PER_SECOND}"
               --seed "${INPUT_SEED}"
             )
+            [[ -n "${INPUT_BASELINE_ORIGIN}" ]] && args+=(--baseline-origin "${INPUT_BASELINE_ORIGIN}")
+            [[ -n "${INPUT_BASELINE_SNAPSHOT}" ]] && args+=(--baseline-snapshot "${INPUT_BASELINE_SNAPSHOT}")
             [[ -n "${INPUT_MAX_URLS}" ]] && args+=(--max-urls "${INPUT_MAX_URLS}")
             [[ "${INPUT_ALLOW_PRIVATE}" == "true" ]] && args+=(--allow-private)
             [[ "${INPUT_REPLAY_QUERY_VALUES}" == "true" ]] && args+=(--replay-query-values)
             ;;
           *)
-            echo "command must be policy or release." >&2
+            echo "command must be policy, release, or check." >&2
             exit 2
             ;;
         esac
 
+        [[ "${INPUT_VERIFIED_ONLY}" == "true" ]] && args+=(--verified-only)
+        [[ -n "${INPUT_CRAWLER}" ]] && args+=(--crawler "${INPUT_CRAWLER}")
+        [[ -n "${INPUT_SINCE}" ]] && args+=(--since "${INPUT_SINCE}")
+        [[ -n "${INPUT_UNTIL}" ]] && args+=(--until "${INPUT_UNTIL}")
+        if [[ "${#cohorts[@]}" -gt 0 ]]; then
+          args+=("${cohorts[@]}")
+        fi
         args+=(--format "${INPUT_FORMAT}")
         args+=("--drop-client-ip=${INPUT_DROP_CLIENT_IP}")
         [[ -n "${INPUT_THRESHOLDS}" ]] && args+=(--thresholds "${INPUT_THRESHOLDS}")

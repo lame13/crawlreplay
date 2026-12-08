@@ -91,8 +91,8 @@ pub fn evaluate(
         let key = (
             crawler_token.clone(),
             match_path.clone(),
-            identity.family_discr(),
-            verdict_id(&identity.verdict).to_string(),
+            identity.key_slug(),
+            identity.verdict.label().to_string(),
         );
         if let Some(&idx) = seen.get(&key) {
             decisions[idx].3 += 1;
@@ -155,28 +155,21 @@ pub fn evaluate(
         source_refs.sort();
         source_refs.dedup();
 
-        let family_id = identity.family_discr();
-        let verdict = verdict_id(&identity.verdict);
-        let fingerprint = format!("{rule_id}:{family_id}:{verdict}:{}", new.url);
+        let identity_key = identity.key_slug();
+        let fingerprint = format!("{rule_id}:{identity_key}:{}", new.url);
         let finding = Finding {
             rule_id: rule_id.to_string(),
             fingerprint: fingerprint.clone(),
             severity,
-            crawler: Some(format!(
-                "{} ({})",
-                family_display(&identity.family),
-                verdict
-            )),
+            crawler: Some(identity.report_label()),
             url: new.url.clone(),
             before: Some(before.to_string()),
             after: Some(after.to_string()),
             explanation: String::new(),
             source_refs,
-            sort_key: format!(
-                "{:04}:{rule_id}:{family_id}:{verdict}:{}",
-                severity as u8, new.url
-            ),
+            sort_key: format!("{:04}:{rule_id}:{identity_key}:{}", severity as u8, new.url),
             request_count: *count,
+            cohorts: vec![],
         };
 
         if let Some(existing) = findings.get_mut(&fingerprint) {
@@ -224,46 +217,6 @@ fn classify_transition(old_allowed: bool, new_allowed: bool) -> TransitionCatego
         (false, true) => TransitionCategory::NewlyAllowed,
         (false, false) => TransitionCategory::UnchangedBlocked,
         (true, true) => TransitionCategory::UnchangedAllowed,
-    }
-}
-
-/// Helper trait to get a discriminant string for CrawlerFamily.
-trait FamilyDiscr {
-    fn family_discr(&self) -> String;
-}
-
-impl FamilyDiscr for CrawlerIdentity {
-    fn family_discr(&self) -> String {
-        match &self.family {
-            crate::identity::CrawlerFamily::Google => "google".to_string(),
-            crate::identity::CrawlerFamily::Bing => "bing".to_string(),
-            crate::identity::CrawlerFamily::OpenAi => "openai".to_string(),
-            crate::identity::CrawlerFamily::Anthropic => "anthropic".to_string(),
-            crate::identity::CrawlerFamily::Perplexity => "perplexity".to_string(),
-            crate::identity::CrawlerFamily::Other(s) => s.clone(),
-            crate::identity::CrawlerFamily::Unknown => "unknown".to_string(),
-        }
-    }
-}
-
-fn family_display(family: &crate::identity::CrawlerFamily) -> String {
-    match family {
-        crate::identity::CrawlerFamily::Google => "Google".to_string(),
-        crate::identity::CrawlerFamily::Bing => "Bing".to_string(),
-        crate::identity::CrawlerFamily::OpenAi => "OpenAI".to_string(),
-        crate::identity::CrawlerFamily::Anthropic => "Anthropic".to_string(),
-        crate::identity::CrawlerFamily::Perplexity => "Perplexity".to_string(),
-        crate::identity::CrawlerFamily::Other(name) => name.clone(),
-        crate::identity::CrawlerFamily::Unknown => "Unknown crawler".to_string(),
-    }
-}
-
-fn verdict_id(verdict: &IdentityVerdict) -> &'static str {
-    match verdict {
-        IdentityVerdict::Verified => "verified",
-        IdentityVerdict::Claimed => "claimed",
-        IdentityVerdict::Spoofed => "spoofed",
-        IdentityVerdict::Unknown => "unknown",
     }
 }
 
@@ -395,9 +348,32 @@ mod tests {
         assert_eq!(findings.len(), 2);
         assert!(findings
             .iter()
-            .any(|finding| finding.crawler.as_deref() == Some("Google (verified)")));
+            .any(|finding| finding.crawler.as_deref() == Some("Google — Web search (verified)")));
         assert!(findings
             .iter()
-            .any(|finding| finding.crawler.as_deref() == Some("Google (spoofed)")));
+            .any(|finding| finding.crawler.as_deref() == Some("Google — Web search (spoofed)")));
+    }
+
+    #[test]
+    fn policy_does_not_merge_different_crawler_products() {
+        let old = crate::robots::RobotsTxt::parse("old", "User-Agent: *\nAllow: /\n").unwrap();
+        let new =
+            crate::robots::RobotsTxt::parse("new", "User-Agent: *\nDisallow: /catalog\n").unwrap();
+        let web = make_request("Googlebot/2.1", "/catalog");
+        let image = make_request("Googlebot-Image/1.0", "/catalog");
+        let identities = vec![
+            crate::identity::classify_crawler("Googlebot/2.1"),
+            crate::identity::classify_crawler("Googlebot-Image/1.0"),
+        ];
+
+        let findings = evaluate(
+            &[web, image],
+            &RobotsMatcher::new(old),
+            &RobotsMatcher::new(new),
+            &identities,
+            None,
+        );
+
+        assert_eq!(findings.len(), 2);
     }
 }

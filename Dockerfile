@@ -10,7 +10,7 @@ RUN cargo build --release --locked
 FROM debian:bookworm-slim@sha256:7b140f374b289a7c2befc338f42ebe6441b7ea838a042bbd5acbfca6ec875818
 
 LABEL org.opencontainers.image.title="crawlreplay" \
-      org.opencontainers.image.version="0.1.0" \
+      org.opencontainers.image.version="0.2.0" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apt-get update && \

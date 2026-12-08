@@ -59,7 +59,7 @@ impl JsonReport {
         };
 
         Self {
-            schema_version: "1.0.0".to_string(),
+            schema_version: "1.1.0".to_string(),
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
             summary: JsonSummary {
                 total_findings: findings.len(),

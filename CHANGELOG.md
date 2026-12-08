@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 The project uses semantic versioning.
 
+## [0.2.0] - 2026-12-08
+
+### Added
+
+- Release replay now verifies crawler identity from source addresses, aggregates
+  sampled URLs by crawler family/product/verdict, and emits per-crawler findings.
+- `--verified-only`, `--crawler`, `--since`, `--until`, and repeated
+  `--cohort NAME=PATTERN` filters for crawler-aware traffic selection.
+- Named path cohorts in policy, release, terminal, JSON, Markdown, SARIF, and
+  HTML reports.
+- `snapshot create` for versioned, gzip-compressed, privacy-safe baseline
+  observation packs and `release --baseline-snapshot` for offline comparisons.
+- `crawlreplay.toml` manifests and `crawlreplay check` for running policy and
+  release checks from one command.
+- Self-contained filterable HTML reports through `--format html`.
+- JSON report schema `1.1.0` adds optional cohort labels to findings.
+- Thresholds for every documented finding rule, with optional identity and
+  cohort filters.
+- Snapshot and report schema documentation, an example manifest, and end-to-end
+  tests for manifest checks and snapshot-based release comparisons.
+- Tag-driven release workflow for Linux x86_64, Windows x86_64, macOS arm64 and
+  x86_64, and an Android arm64 CLI archive, with `SHA256SUMS`.
+
+### Changed
+
+- Release findings now retain crawler attribution instead of anonymous URL
+  evidence.
+- Markdown reports include crawler and cohort columns.
+- Terminal unique-URL totals are deduplicated across crawler cohorts.
+
 ## [0.1.0] - 2026-08-01
 
 ### Added

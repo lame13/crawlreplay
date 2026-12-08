@@ -1,21 +1,23 @@
 use std::collections::BTreeMap;
-use std::io::IsTerminal;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crawlreplay_core::{
-    compare_observations, Config, ExitCode, Fetcher, FetcherConfig, Finding, FindingRule,
-    LogFormat, ObservedRequest, OutputFormat,
+    compare_observations, CrawlerExposure, ExitCode, Fetcher, FetcherConfig, Finding, FindingRule,
+    LogFormat, ObservedRequest, OutputFormat, SnapshotEntry,
 };
-use crawlreplay_import::LogReader;
-use crawlreplay_report::{JsonReport, MarkdownReport, SarifReport, TerminalReport};
 use tokio::task::JoinSet;
 
 use crate::error::AppError;
+use crate::release_support::{
+    deterministic_sample, group_requests, import_classified, join_origin_and_path,
+    parse_cli_cohorts, validate_origin, InputOptions, RequestGroup,
+};
 
 pub struct ReleaseArgs {
     pub origin: String,
-    pub baseline_origin: String,
+    pub baseline_origin: Option<String>,
+    pub baseline_snapshot: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     pub format: OutputFormat,
     pub concurrency: usize,
@@ -28,13 +30,24 @@ pub struct ReleaseArgs {
     pub replay_query_values: bool,
     pub requests_per_second: f64,
     pub thresholds_path: Option<PathBuf>,
+    pub verified_only: bool,
+    pub crawlers: Vec<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub cohorts: Vec<String>,
+}
+
+pub struct ReleaseAnalysis {
+    pub findings: Vec<Finding>,
+    pub successful_comparisons: usize,
 }
 
 #[derive(Clone)]
 struct ReplayTarget {
     request: ObservedRequest,
     request_count: u64,
-    baseline_origin: String,
+    crawlers: Vec<CrawlerExposure>,
+    cohorts: Vec<String>,
     baseline_url: String,
     candidate_url: String,
     public_url: String,
@@ -45,62 +58,150 @@ struct ReplayResult {
     compared: bool,
 }
 
-pub async fn execute(args: ReleaseArgs) -> Result<i32, AppError> {
+struct BaselineSource {
+    origin: String,
+    entries: Arc<BTreeMap<String, SnapshotEntry>>,
+    fetcher: Option<Arc<Fetcher>>,
+}
+
+pub async fn analyze(args: &ReleaseArgs) -> Result<ReleaseAnalysis, AppError> {
     let candidate_origin = validate_origin(&args.origin, "candidate")?;
-    let baseline_origin = validate_origin(&args.baseline_origin, "baseline")?;
-
-    let requests = import_requests(&args)?;
-    let mut unique: BTreeMap<String, (ObservedRequest, u64, String)> = BTreeMap::new();
-    for request in requests {
-        let key = format!("{}{}", baseline_origin, request.normalized_path());
-        let entry = unique
-            .entry(key)
-            .or_insert((request, 0, baseline_origin.clone()));
-        entry.1 += 1;
-    }
-
-    if unique.is_empty() {
+    let baseline = load_baseline(args)?;
+    let classified = import_classified(&InputOptions {
+        files: &args.files,
+        drop_client_ip: args.drop_client_ip,
+        log_format: &args.log_format,
+        verified_only: args.verified_only,
+        crawlers: &args.crawlers,
+        since: args.since.as_deref(),
+        until: args.until.as_deref(),
+    })?;
+    if classified.is_empty() {
         return Err(AppError::Import(
-            "no replayable GET or HEAD requests were found in the input".to_string(),
+            "no replayable GET or HEAD requests matched the input filters".to_string(),
         ));
     }
 
-    let mut sampled: Vec<(ObservedRequest, u64, String)> = unique.into_values().collect();
+    let cohorts = parse_cli_cohorts(&args.cohorts)?;
+    let mut groups = group_requests(classified, &baseline.origin, &cohorts);
     if let Some(max_urls) = args.max_urls {
-        deterministic_sample(&mut sampled, max_urls, args.seed);
+        deterministic_sample(&mut groups, max_urls, args.seed);
     }
-
-    let targets: Vec<ReplayTarget> = sampled
+    let targets = groups
         .into_iter()
-        .map(|(request, request_count, baseline_origin)| {
-            let fetch_path = request.fetch_path(args.replay_query_values);
-            let baseline_url = join_origin_and_path(&baseline_origin, &fetch_path);
-            let candidate_url = join_origin_and_path(&candidate_origin, &fetch_path);
-            let public_url = join_origin_and_path(&baseline_origin, &request.normalized_path());
-            ReplayTarget {
-                request,
-                request_count,
-                baseline_origin,
-                baseline_url,
-                candidate_url,
-                public_url,
-            }
+        .map(|group| {
+            target_from_group(
+                group,
+                &baseline.origin,
+                &candidate_origin,
+                args.replay_query_values,
+            )
         })
-        .collect();
+        .collect::<Vec<_>>();
 
-    let mut baseline_origins: Vec<String> = targets
-        .iter()
-        .map(|target| target.baseline_origin.clone())
-        .collect();
-    baseline_origins.sort();
-    baseline_origins.dedup();
+    let candidate_fetcher = Arc::new(
+        Fetcher::new(FetcherConfig {
+            allowed_origins: vec![candidate_origin.clone()],
+            allow_private: args.allow_private,
+            ..fetcher_config(args)?
+        })
+        .map_err(|error| AppError::InvalidArguments(format!("candidate fetch policy: {error}")))?,
+    );
 
-    let min_interval = if args.requests_per_second > 0.0 {
-        std::time::Duration::from_secs_f64(1.0 / args.requests_per_second)
+    let (mut findings, successful_comparisons) = run_replays(
+        targets,
+        args.concurrency,
+        baseline.fetcher,
+        baseline.entries,
+        candidate_fetcher,
+        Arc::<str>::from(candidate_origin),
+    )
+    .await?;
+    findings.sort_by(|left, right| left.sort_key.cmp(&right.sort_key));
+
+    Ok(ReleaseAnalysis {
+        findings,
+        successful_comparisons,
+    })
+}
+
+pub async fn execute(args: ReleaseArgs) -> Result<i32, AppError> {
+    let analysis = analyze(&args).await?;
+    let thresholds = crate::thresholds::load_thresholds(args.thresholds_path.as_deref())?;
+    let mut findings = analysis.findings;
+    let (outcome, threshold_exit) = crate::thresholds::finalize(&mut findings, &thresholds)?;
+    let exit_code = if analysis.successful_comparisons == 0 {
+        ExitCode::NetworkFailure
     } else {
-        std::time::Duration::ZERO
+        threshold_exit
     };
-    let common_config = FetcherConfig {
+    if exit_code == ExitCode::NetworkFailure {
+        findings.retain(|finding| {
+            finding.rule_id == FindingRule::BaselineFailure.id()
+                || finding.rule_id == FindingRule::CandidateFailure.id()
+        });
+    }
+    crate::reporting::write_stdout(&args.format, findings, exit_code)?;
+    for reason in &outcome.reasons {
+        eprintln!("threshold exceeded: {reason}");
+    }
+    if exit_code == ExitCode::NetworkFailure {
+        eprintln!("release replay failed: no baseline/candidate pair could be compared");
+    }
+    Ok(exit_code.as_i32())
+}
+
+fn load_baseline(args: &ReleaseArgs) -> Result<BaselineSource, AppError> {
+    match (&args.baseline_origin, &args.baseline_snapshot) {
+        (Some(origin), None) => {
+            let origin = validate_origin(origin, "baseline")?;
+            let fetcher = Arc::new(
+                Fetcher::new(FetcherConfig {
+                    allowed_origins: vec![origin.clone()],
+                    allow_private: false,
+                    ..fetcher_config(args)?
+                })
+                .map_err(|error| {
+                    AppError::InvalidArguments(format!("baseline fetch policy: {error}"))
+                })?,
+            );
+            Ok(BaselineSource {
+                origin,
+                entries: Arc::new(BTreeMap::new()),
+                fetcher: Some(fetcher),
+            })
+        }
+        (None, Some(path)) => {
+            let pack = crate::snapshot_io::read_snapshot(path)?;
+            let entries = crate::snapshot_io::snapshot_index(&pack)?;
+            Ok(BaselineSource {
+                origin: pack.origin,
+                entries: Arc::new(entries),
+                fetcher: None,
+            })
+        }
+        (Some(_), Some(_)) => Err(AppError::InvalidArguments(
+            "--baseline-origin and --baseline-snapshot cannot be used together".to_string(),
+        )),
+        (None, None) => Err(AppError::InvalidArguments(
+            "release requires --baseline-origin or --baseline-snapshot".to_string(),
+        )),
+    }
+}
+
+fn fetcher_config(args: &ReleaseArgs) -> Result<FetcherConfig, AppError> {
+    let min_interval = if args.requests_per_second == 0.0 {
+        std::time::Duration::ZERO
+    } else {
+        let seconds = 1.0 / args.requests_per_second;
+        if !seconds.is_finite() {
+            return Err(AppError::InvalidArguments(
+                "--requests-per-second is invalid".to_string(),
+            ));
+        }
+        std::time::Duration::from_secs_f64(seconds)
+    };
+    Ok(FetcherConfig {
         concurrency: args.concurrency,
         connect_timeout: std::time::Duration::from_secs(5),
         request_timeout: std::time::Duration::from_secs(args.timeout),
@@ -109,109 +210,33 @@ pub async fn execute(args: ReleaseArgs) -> Result<i32, AppError> {
         allowed_origins: vec![],
         allow_private: false,
         min_interval,
-    };
-    let baseline_fetcher = Arc::new(
-        Fetcher::new(FetcherConfig {
-            allowed_origins: baseline_origins,
-            ..common_config.clone()
-        })
-        .map_err(|error| AppError::InvalidArguments(format!("baseline fetch policy: {error}")))?,
-    );
-    let candidate_fetcher = Arc::new(
-        Fetcher::new(FetcherConfig {
-            allowed_origins: vec![candidate_origin.clone()],
-            allow_private: args.allow_private,
-            ..common_config
-        })
-        .map_err(|error| AppError::InvalidArguments(format!("candidate fetch policy: {error}")))?,
-    );
-
-    let (mut findings, successful_comparisons) = run_replays(
-        targets,
-        args.concurrency,
-        baseline_fetcher,
-        candidate_fetcher,
-        Arc::<str>::from(candidate_origin),
-    )
-    .await?;
-
-    findings.sort_by(|left, right| left.sort_key.cmp(&right.sort_key));
-    let mut config = Config::release(
-        args.drop_client_ip,
-        args.format.clone(),
-        args.concurrency,
-        args.timeout,
-        args.max_urls,
-        args.requests_per_second,
-    );
-    if let Some(path) = &args.thresholds_path {
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            AppError::InvalidArguments(format!(
-                "cannot read threshold file '{}': {error}",
-                path.display()
-            ))
-        })?;
-        config.thresholds = serde_json::from_str(&text).map_err(|error| {
-            AppError::InvalidArguments(format!(
-                "threshold file '{}' is invalid: {error}",
-                path.display()
-            ))
-        })?;
-    }
-    crawlreplay_core::apply_severity_overrides(&mut findings, &config.thresholds)
-        .map_err(AppError::InvalidArguments)?;
-    let threshold_outcome = crawlreplay_core::evaluate_thresholds(&findings, &config.thresholds);
-
-    let exit_code = if successful_comparisons == 0 {
-        ExitCode::NetworkFailure
-    } else if threshold_outcome.failed {
-        ExitCode::ThresholdFailed
-    } else {
-        ExitCode::Ok
-    };
-
-    render_report(args.format, findings, exit_code)?;
-    for reason in &threshold_outcome.reasons {
-        eprintln!("threshold exceeded: {reason}");
-    }
-    if successful_comparisons == 0 {
-        eprintln!("release replay failed: no baseline/candidate pair could be compared");
-    }
-
-    Ok(exit_code.as_i32())
+    })
 }
 
-fn import_requests(args: &ReleaseArgs) -> Result<Vec<ObservedRequest>, AppError> {
-    let mut requests = Vec::new();
-    for path in &args.files {
-        let source_id = path.display().to_string();
-        let reader = LogReader::new(&source_id);
-        let mut parser =
-            crawlreplay_import::LogParser::new(&source_id, true, args.log_format.clone());
-        let mut process = |line: &str| {
-            if let Some(request) = parser.parse_line(line)? {
-                if matches!(request.method.as_str(), "GET" | "HEAD") {
-                    requests.push(request);
-                }
-            }
-            Ok(())
-        };
-        let read_result = if path == Path::new("-") {
-            reader.read_stdin(&mut process)
-        } else {
-            reader.read_file(path, &mut process)
-        };
-        read_result.map_err(|error| {
-            AppError::Import(format!("cannot import log '{}': {error}", path.display()))
-        })?;
+fn target_from_group(
+    group: RequestGroup,
+    baseline_origin: &str,
+    candidate_origin: &str,
+    replay_query_values: bool,
+) -> ReplayTarget {
+    let fetch_path = group.request.fetch_path(replay_query_values);
+    let public_path = group.request.normalized_path();
+    ReplayTarget {
+        request: group.request,
+        request_count: group.request_count,
+        crawlers: group.crawlers,
+        cohorts: group.cohorts,
+        baseline_url: join_origin_and_path(baseline_origin, &fetch_path),
+        candidate_url: join_origin_and_path(candidate_origin, &fetch_path),
+        public_url: join_origin_and_path(baseline_origin, &public_path),
     }
-    Ok(requests)
 }
 
 async fn run_replays(
     targets: Vec<ReplayTarget>,
     concurrency: usize,
-    baseline_fetcher: Arc<Fetcher>,
+    baseline_fetcher: Option<Arc<Fetcher>>,
+    snapshot_entries: Arc<BTreeMap<String, SnapshotEntry>>,
     candidate_fetcher: Arc<Fetcher>,
     candidate_origin: Arc<str>,
 ) -> Result<(Vec<Finding>, usize), AppError> {
@@ -225,13 +250,15 @@ async fn run_replays(
             let Some(target) = targets.next() else {
                 break;
             };
-            let baseline_fetcher = Arc::clone(&baseline_fetcher);
+            let baseline_fetcher = baseline_fetcher.clone();
+            let snapshot_entries = Arc::clone(&snapshot_entries);
             let candidate_fetcher = Arc::clone(&candidate_fetcher);
             let candidate_origin = Arc::clone(&candidate_origin);
             tasks.spawn(async move {
                 replay_target(
                     target,
                     baseline_fetcher,
+                    snapshot_entries,
                     candidate_fetcher,
                     candidate_origin,
                 )
@@ -256,7 +283,8 @@ async fn run_replays(
 
 async fn replay_target(
     target: ReplayTarget,
-    baseline_fetcher: Arc<Fetcher>,
+    baseline_fetcher: Option<Arc<Fetcher>>,
+    snapshot_entries: Arc<BTreeMap<String, SnapshotEntry>>,
     candidate_fetcher: Arc<Fetcher>,
     candidate_origin: Arc<str>,
 ) -> ReplayResult {
@@ -264,22 +292,70 @@ async fn replay_target(
         "{}:{}",
         target.request.source_id, target.request.record_number
     );
-    let baseline = match baseline_fetcher
-        .fetch(&target.baseline_url, &target.request.method)
-        .await
-    {
-        Ok(observation) => observation,
-        Err(error) => {
-            return ReplayResult {
-                findings: vec![fetch_failure_finding(
-                    FindingRule::BaselineFailure,
-                    &target.public_url,
-                    target.request_count,
-                    source_ref,
-                    error.to_string(),
-                )],
-                compared: false,
-            };
+    let baseline = if let Some(fetcher) = baseline_fetcher {
+        match fetcher
+            .fetch(&target.baseline_url, &target.request.method)
+            .await
+        {
+            Ok(observation) => observation,
+            Err(error) => {
+                return ReplayResult {
+                    findings: attach_crawler_findings(
+                        vec![fetch_failure_finding(
+                            FindingRule::BaselineFailure,
+                            &target.public_url,
+                            target.request_count,
+                            source_ref,
+                            error.to_string(),
+                        )],
+                        &target,
+                    ),
+                    compared: false,
+                };
+            }
+        }
+    } else {
+        match snapshot_entries.get(&target.public_url) {
+            Some(SnapshotEntry {
+                observation: Some(observation),
+                ..
+            }) => observation.clone(),
+            Some(SnapshotEntry {
+                observation: None,
+                error,
+                ..
+            }) => {
+                return ReplayResult {
+                    findings: attach_crawler_findings(
+                        vec![fetch_failure_finding(
+                            FindingRule::BaselineFailure,
+                            &target.public_url,
+                            target.request_count,
+                            source_ref,
+                            error
+                                .clone()
+                                .unwrap_or_else(|| "snapshot has no observation".to_string()),
+                        )],
+                        &target,
+                    ),
+                    compared: false,
+                };
+            }
+            None => {
+                return ReplayResult {
+                    findings: attach_crawler_findings(
+                        vec![fetch_failure_finding(
+                            FindingRule::BaselineFailure,
+                            &target.public_url,
+                            target.request_count,
+                            source_ref,
+                            "URL is missing from the baseline snapshot".to_string(),
+                        )],
+                        &target,
+                    ),
+                    compared: false,
+                };
+            }
         }
     };
 
@@ -290,32 +366,57 @@ async fn replay_target(
         Ok(observation) => observation,
         Err(error) => {
             return ReplayResult {
-                findings: vec![fetch_failure_finding(
-                    FindingRule::CandidateFailure,
-                    &target.public_url,
-                    target.request_count,
-                    source_ref,
-                    error.to_string(),
-                )],
+                findings: attach_crawler_findings(
+                    vec![fetch_failure_finding(
+                        FindingRule::CandidateFailure,
+                        &target.public_url,
+                        target.request_count,
+                        source_ref,
+                        error.to_string(),
+                    )],
+                    &target,
+                ),
                 compared: false,
             };
         }
     };
 
-    let mut findings = compare_observations(
+    let findings = compare_observations(
         &target.public_url,
         &baseline,
         &candidate,
         Some(&candidate_origin),
     );
-    for finding in &mut findings {
-        finding.request_count = target.request_count;
-        finding.source_refs.push(source_ref.clone());
-    }
     ReplayResult {
-        findings,
+        findings: attach_crawler_findings(findings, &target),
         compared: true,
     }
+}
+
+fn attach_crawler_findings(mut findings: Vec<Finding>, target: &ReplayTarget) -> Vec<Finding> {
+    let source_ref = format!(
+        "{}:{}",
+        target.request.source_id, target.request.record_number
+    );
+    let mut output = Vec::new();
+    for exposure in &target.crawlers {
+        let label = exposure.identity.report_label();
+        let slug = exposure.identity.key_slug();
+        for finding in &mut findings {
+            let mut finding = finding.clone();
+            finding.crawler = Some(label.clone());
+            finding.request_count = exposure.request_count;
+            finding.cohorts = target.cohorts.clone();
+            finding.fingerprint = format!("{}:{slug}", finding.fingerprint);
+            finding.sort_key = format!("{}:{slug}", finding.sort_key);
+            if !finding.source_refs.contains(&source_ref) {
+                finding.source_refs.push(source_ref.clone());
+            }
+            output.push(finding);
+        }
+    }
+    output.sort_by(|left, right| left.sort_key.cmp(&right.sort_key));
+    output
 }
 
 fn fetch_failure_finding(
@@ -346,124 +447,6 @@ fn fetch_failure_finding(
             rule.default_severity() as u8
         ),
         request_count,
-    }
-}
-
-fn render_report(
-    format: OutputFormat,
-    findings: Vec<Finding>,
-    exit_code: ExitCode,
-) -> Result<(), AppError> {
-    let result = match format {
-        OutputFormat::Terminal => {
-            TerminalReport::new(findings, stdout_supports_color()).write(&mut std::io::stdout())
-        }
-        OutputFormat::Json => JsonReport::new(findings, exit_code).write(&mut std::io::stdout()),
-        OutputFormat::Markdown => MarkdownReport::new(findings).write(&mut std::io::stdout()),
-        OutputFormat::Sarif => SarifReport::new(findings).write(&mut std::io::stdout()),
-    };
-    result.map_err(|error| AppError::Internal(format!("cannot write report: {error}")))
-}
-
-fn validate_origin(value: &str, label: &str) -> Result<String, AppError> {
-    let url = url::Url::parse(value).map_err(|_| {
-        AppError::InvalidArguments(format!("{label} origin must be a valid HTTP(S) URL"))
-    })?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err(AppError::InvalidArguments(format!(
-            "{label} origin must use HTTP or HTTPS and include a host"
-        )));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(AppError::InvalidArguments(format!(
-            "{label} origin must not contain credentials"
-        )));
-    }
-    if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {
-        return Err(AppError::InvalidArguments(format!(
-            "{label} origin must not contain a path, query, or fragment"
-        )));
-    }
-    Ok(url.origin().ascii_serialization())
-}
-
-fn join_origin_and_path(origin: &str, path: &str) -> String {
-    format!("{}{}", origin.trim_end_matches('/'), path)
-}
-
-fn deterministic_sample(items: &mut Vec<(ObservedRequest, u64, String)>, count: usize, seed: u64) {
-    items.sort_by(|left, right| {
-        let left_key = format!("{}{}", left.2, left.0.normalized_path());
-        let right_key = format!("{}{}", right.2, right.0.normalized_path());
-        sample_score(&left_key, seed)
-            .cmp(&sample_score(&right_key, seed))
-            .then_with(|| left_key.cmp(&right_key))
-    });
-    items.truncate(count);
-}
-
-fn sample_score(value: &str, seed: u64) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in seed.to_le_bytes().into_iter().chain(value.bytes()) {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-fn stdout_supports_color() -> bool {
-    std::io::stdout().is_terminal()
-        && std::env::var_os("NO_COLOR").is_none()
-        && std::env::var("TERM").map_or(true, |term| term != "dumb")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crawlreplay_core::ImportFormat;
-
-    fn request(path: &str) -> ObservedRequest {
-        ObservedRequest {
-            source_id: "test.log".into(),
-            record_number: 1,
-            timestamp: None,
-            source_ip: None,
-            method: "GET".into(),
-            host: "example.com".into(),
-            path: path.into(),
-            query_shape: None,
-            raw_query: None,
-            user_agent: None,
-            format: ImportFormat::NginxJson,
-        }
-    }
-
-    #[test]
-    fn origin_rejects_paths_and_credentials() {
-        assert!(validate_origin("https://example.com", "candidate").is_ok());
-        assert!(validate_origin("https://example.com/path", "candidate").is_err());
-        assert!(validate_origin("https://user@example.com", "candidate").is_err());
-    }
-
-    #[test]
-    fn sampling_is_seeded_and_bounded() {
-        let original: Vec<_> = (0..20)
-            .map(|index| {
-                (
-                    request(&format!("/page/{index}")),
-                    1,
-                    "https://example.com".into(),
-                )
-            })
-            .collect();
-        let mut first = original.clone();
-        let mut second = original;
-        deterministic_sample(&mut first, 5, 1);
-        deterministic_sample(&mut second, 5, 2);
-        assert_eq!(first.len(), 5);
-        assert_eq!(second.len(), 5);
-        let first_paths: Vec<_> = first.iter().map(|item| item.0.path.as_str()).collect();
-        let second_paths: Vec<_> = second.iter().map(|item| item.0.path.as_str()).collect();
-        assert_ne!(first_paths, second_paths);
+        cohorts: vec![],
     }
 }

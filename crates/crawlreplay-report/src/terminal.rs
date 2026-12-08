@@ -57,7 +57,11 @@ impl TerminalReport {
         // Grouped findings.
         for (rule_id, group) in &by_rule {
             let total_requests: u64 = group.iter().map(|f| f.request_count).sum();
-            let unique_urls = group.len();
+            let unique_urls = group
+                .iter()
+                .map(|finding| finding.url.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
 
             let header = format!(
                 "{} ({}; {})",
@@ -79,7 +83,8 @@ impl TerminalReport {
                 let severity_str = self.severity_label(finding.severity);
                 writeln!(
                     writer,
-                    "  {severity_str}  {}  {}",
+                    "  {severity_str}  {}  {}  {}",
+                    terminal_text(finding.crawler.as_deref().unwrap_or("no crawler cohort")),
                     terminal_text(&finding.url),
                     terminal_text(&finding.explanation)
                 )?;

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::finding::{Finding, Severity};
 
@@ -8,22 +8,15 @@ use crate::finding::{Finding, Severity};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThresholdConfig {
-    pub fail: FailThresholds,
+    pub fail: BTreeMap<String, RuleThreshold>,
     pub severity_overrides: Vec<SeverityOverride>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct FailThresholds {
-    pub newly_blocked: Option<RuleThreshold>,
-    pub status_regression: Option<RuleThreshold>,
-    pub newly_noindex: Option<RuleThreshold>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RuleThreshold {
     pub identity: Option<String>,
+    pub cohort: Option<String>,
     pub unique_urls: Option<usize>,
     pub weighted_requests: Option<u64>,
 }
@@ -48,14 +41,8 @@ pub struct ThresholdOutcome {
 pub fn evaluate_thresholds(findings: &[Finding], config: &ThresholdConfig) -> ThresholdOutcome {
     let mut reasons = Vec::new();
 
-    for (rule_id, threshold) in [
-        ("newly_blocked", config.fail.newly_blocked.as_ref()),
-        ("status_regression", config.fail.status_regression.as_ref()),
-        ("newly_noindex", config.fail.newly_noindex.as_ref()),
-    ] {
-        if let Some(threshold) = threshold {
-            evaluate_rule_threshold(findings, rule_id, threshold, &mut reasons);
-        }
+    for (rule_id, threshold) in &config.fail {
+        evaluate_rule_threshold(findings, rule_id, threshold, &mut reasons);
     }
 
     ThresholdOutcome {
@@ -69,6 +56,17 @@ pub fn apply_severity_overrides(
     findings: &mut [Finding],
     config: &ThresholdConfig,
 ) -> Result<(), String> {
+    for (rule_id, threshold) in &config.fail {
+        if !is_known_rule(rule_id) {
+            return Err(format!("unknown threshold rule: {rule_id}"));
+        }
+        if threshold.unique_urls.is_none() && threshold.weighted_requests.is_none() {
+            return Err(format!(
+                "threshold rule {rule_id} must set unique_urls or weighted_requests"
+            ));
+        }
+    }
+
     for severity_override in &config.severity_overrides {
         if !is_known_rule(&severity_override.rule_id) {
             return Err(format!(
@@ -114,6 +112,14 @@ fn evaluate_rule_threshold(
                 finding.crawler.as_ref().is_some_and(|crawler| {
                     crawler.to_lowercase().contains(&identity.to_lowercase())
                 })
+            })
+        })
+        .filter(|finding| {
+            threshold.cohort.as_ref().is_none_or(|cohort| {
+                finding
+                    .cohorts
+                    .iter()
+                    .any(|value| value.eq_ignore_ascii_case(cohort))
             })
         })
         .collect();
@@ -187,6 +193,7 @@ mod tests {
             source_refs: vec![],
             sort_key: format!("0001:{rule_id}:{url}"),
             request_count: count,
+            cohorts: vec!["products".into()],
         }
     }
 
@@ -197,13 +204,15 @@ mod tests {
             finding("newly_blocked", "/same", 2),
         ];
         let config = ThresholdConfig {
-            fail: FailThresholds {
-                newly_blocked: Some(RuleThreshold {
+            fail: [(
+                "newly_blocked".to_string(),
+                RuleThreshold {
                     unique_urls: Some(2),
                     ..RuleThreshold::default()
-                }),
-                ..FailThresholds::default()
-            },
+                },
+            )]
+            .into_iter()
+            .collect(),
             ..ThresholdConfig::default()
         };
         assert!(!evaluate_thresholds(&findings, &config).failed);
@@ -221,5 +230,24 @@ mod tests {
         };
         apply_severity_overrides(&mut findings, &config).unwrap();
         assert_eq!(findings[0].severity, Severity::Critical);
+    }
+
+    #[test]
+    fn cohort_filter_limits_threshold_counts() {
+        let findings = vec![finding("newly_blocked", "/page", 1)];
+        let config = ThresholdConfig {
+            fail: [(
+                "newly_blocked".to_string(),
+                RuleThreshold {
+                    cohort: Some("articles".to_string()),
+                    unique_urls: Some(1),
+                    ..RuleThreshold::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..ThresholdConfig::default()
+        };
+        assert!(!evaluate_thresholds(&findings, &config).failed);
     }
 }

@@ -1,5 +1,15 @@
 # Formats, schemas, and thresholds
 
+## Manifest checks
+
+`crawlreplay check crawlreplay.toml` runs policy evaluation, release replay, or
+both from one manifest. Paths in the manifest are resolved relative to the
+manifest file.
+
+See [`crawlreplay-example.toml`](crawlreplay-example.toml) for the complete
+shape. Use `reports.formats` with `terminal`, `json`, `markdown`, `sarif`, or
+`html`. A `reports.directory` is required when more than one format is emitted.
+
 ## Log fields
 
 Nginx combined logs use the standard shape:
@@ -57,9 +67,7 @@ check.
 
 | Field | Description |
 |---|---|
-| `fail.newly_blocked` | Threshold for `newly_blocked` findings |
-| `fail.status_regression` | Threshold for `status_regression` findings |
-| `fail.newly_noindex` | Threshold for `newly_noindex` findings |
+| `fail.<rule_id>` | Threshold for any documented finding rule |
 | `severity_overrides[]` | Override report severity for any documented rule ID |
 
 Each threshold object accepts:
@@ -67,10 +75,11 @@ Each threshold object accepts:
 | Field | Description |
 |---|---|
 | `identity` | Filter by crawler label or verdict (case-insensitive substring) |
+| `cohort` | Filter by an exact named path cohort |
 | `unique_urls` | Fail if unique URL count >= this value |
 | `weighted_requests` | Fail if total request count >= this value |
 
-At least one count should be set for each configured rule. Use a value of `1`
+At least one count must be set for each configured rule. Use a value of `1`
 to fail on the first match. An `identity` filter matches the finding's crawler
 label case-insensitively; release findings without a crawler label do not match
 an identity filter.
@@ -89,3 +98,24 @@ The `--format json` flag produces machine-readable output.
 binary. The `exit_decision` value is one of `no_findings`, `pass`,
 `threshold_exceeded`, or `network_failure`. URLs and before/after evidence keep
 query parameter names but never contain captured query values.
+
+Findings may include a `cohorts` array when named path cohorts are configured.
+Release findings include the verified or claimed crawler label represented by
+the historical requests.
+
+## HTML report output
+
+`--format html` emits one self-contained page with no external fonts, images,
+scripts, or analytics. Crawler values, URLs, explanations, and source evidence
+are escaped before rendering. Filters operate locally in the browser.
+
+## Baseline snapshots
+
+`crawlreplay snapshot create` writes privacy-safe extracted observations rather
+than response bodies. The default destination is gzip-compressed JSON.
+
+- **Schema**: [`snapshot-schema.json`](snapshot-schema.json)
+
+Snapshots contain normalized public URLs, crawler identity summaries, and
+redacted release observations. They do not contain client IP addresses, raw
+query values, cookies, or response HTML.

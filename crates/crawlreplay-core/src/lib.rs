@@ -25,7 +25,9 @@ pub use identity::{
     CrawlerIdentity, IdentityVerdict,
 };
 pub use policy::{evaluate, TransitionCategory};
-pub use release::{HreflangLink, RedirectStep, ReleaseObservation};
+pub use release::{
+    CrawlerExposure, HreflangLink, RedirectStep, ReleaseObservation, SnapshotEntry, SnapshotPack,
+};
 pub use request::{ImportFormat, LogFormat, ObservedRequest};
 pub use robots::{RobotsMatcher, RobotsTxt};
 pub use threshold::{

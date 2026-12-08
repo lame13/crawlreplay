@@ -114,6 +114,7 @@ fn compare_status(
                         FindingRule::StatusRegression.default_severity() as u8
                     ),
                     request_count: 1,
+                    cohorts: vec![],
                 });
             }
         }
@@ -137,6 +138,7 @@ fn compare_status(
                     FindingRule::CandidateFailure.default_severity() as u8
                 ),
                 request_count: 1,
+                cohorts: vec![],
             });
         }
         _ => {}
@@ -183,6 +185,7 @@ fn compare_redirects(
                 FindingRule::RedirectChanged.default_severity() as u8
             ),
             request_count: 1,
+            cohorts: vec![],
         });
     }
 
@@ -205,6 +208,7 @@ fn compare_redirects(
                 FindingRule::RedirectChainGrew.default_severity() as u8
             ),
             request_count: 1,
+            cohorts: vec![],
         });
     }
 
@@ -240,6 +244,7 @@ fn compare_canonical(
                     FindingRule::CanonicalLeak.default_severity() as u8
                 ),
                 request_count: 1,
+                cohorts: vec![],
             });
         }
     }
@@ -267,6 +272,7 @@ fn compare_canonical(
                         FindingRule::CanonicalChanged.default_severity() as u8
                     ),
                     request_count: 1,
+                    cohorts: vec![],
                 });
             }
         }
@@ -286,6 +292,7 @@ fn compare_canonical(
                     FindingRule::CanonicalChanged.default_severity() as u8
                 ),
                 request_count: 1,
+                cohorts: vec![],
             });
         }
         (None, Some(after)) => {
@@ -308,6 +315,7 @@ fn compare_canonical(
                     FindingRule::CanonicalChanged.default_severity() as u8
                 ),
                 request_count: 1,
+                cohorts: vec![],
             });
         }
         (None, None) => {}
@@ -339,6 +347,7 @@ fn compare_indexability(
                 FindingRule::NewlyNoindex.default_severity() as u8
             ),
             request_count: 1,
+            cohorts: vec![],
         });
     }
 
@@ -409,6 +418,7 @@ fn compare_hreflang(
                 FindingRule::HreflangChanged.default_severity() as u8
             ),
             request_count: 1,
+            cohorts: vec![],
         });
     }
 
@@ -433,6 +443,7 @@ fn compare_hreflang(
                     source_refs: vec![],
                     sort_key: format!("{:04}:hreflang_leak:{url}", Severity::Critical as u8),
                     request_count: 1,
+                    cohorts: vec![],
                 });
             }
         }
@@ -475,6 +486,7 @@ fn compare_schema_types(
                 FindingRule::SchemaTypeRemoved.default_severity() as u8
             ),
             request_count: 1,
+            cohorts: vec![],
         });
     }
 
@@ -508,6 +520,7 @@ fn compare_content(
                     FindingRule::ContentChanged.default_severity() as u8
                 ),
                 request_count: 1,
+                cohorts: vec![],
             });
         }
         _ => {}

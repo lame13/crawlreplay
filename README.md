@@ -3,12 +3,16 @@
 crawlreplay checks how a proposed robots.txt file or candidate deployment would
 affect URLs that crawlers have actually requested.
 
-It supports two checks:
+It supports:
 
 - **Policy check:** compare old and new robots.txt rules against access logs.
 - **Release check:** fetch the public and candidate versions of sampled URLs,
   then compare status, redirects, canonical links, indexability, hreflang,
   schema types, and content fingerprints.
+- **Manifest check:** run policy and release checks together from one
+  `crawlreplay.toml` file.
+- **Baseline snapshots:** capture reusable, privacy-safe baseline evidence for
+  offline release comparisons.
 
 This is pre-release software. Review the privacy and network-safety sections
 before using production logs.
@@ -22,8 +26,23 @@ cargo install --locked --path .
 crawlreplay --version
 ~~~
 
-Nothing in this repository publishes a crate, image, release, or GitHub
-repository automatically.
+No local build or check command pushes a repository or publishes a release.
+The release workflow runs only when a `v*` tag is pushed.
+
+## Prebuilt binaries
+
+The `v0.2.0` release workflow builds:
+
+- Linux x86_64 (`x86_64-unknown-linux-musl`)
+- Windows x86_64
+- macOS arm64
+- macOS x86_64
+- Android arm64 command-line binary for Termux or ADB
+
+Each archive includes the binary, license, and README. Releases also publish
+`SHA256SUMS`. The Android artifact is a CLI binary, not an APK. macOS archives
+are ad-hoc signed but not notarized; Gatekeeper may require an explicit
+one-time approval on first launch.
 
 ## Check a robots.txt change
 
@@ -51,16 +70,70 @@ crawlreplay release \
   access.log
 ~~~
 
-**--origin** is the candidate deployment. **--baseline-origin** is the current
-public site. Both are required, so an untrusted host field in a log cannot
-choose a network destination. Run separate checks when one log set covers more
-than one public origin.
+**--origin** is the candidate deployment. Name either **--baseline-origin** for
+the current public site or **--baseline-snapshot** for captured baseline
+evidence. An untrusted host field in a log cannot choose a network destination.
+Run separate checks when one log set covers more than one public origin.
+
+Release replay retains crawler attribution from the source logs. Use filters to
+focus on the traffic relevant to a release:
+
+~~~bash
+crawlreplay release \
+  --baseline-origin https://www.example.com \
+  --origin https://preview.example.net \
+  --verified-only \
+  --crawler google,bing \
+  --since 2026-10-01T00:00:00+07:00 \
+  --cohort 'products=/products/*' \
+  --format html \
+  access.log > release-impact.html
+~~~
+
+`--since` and `--until` accept RFC 3339 values or Nginx log timestamps. A
+missing or unsupported timestamp stops a filtered run instead of silently
+including or excluding the record.
 
 By default, replay requests retain query parameter names and duplicate order
 but send empty values. This prevents a production token or personal value from
 being forwarded to the candidate. **--replay-query-values** restores the
 original values for both origins; use it only with logs and a candidate
 environment you are authorized to share that data with.
+
+## Capture a baseline snapshot
+
+~~~bash
+crawlreplay snapshot create \
+  --origin https://www.example.com \
+  --output production.crawlreplay.json.gz \
+  access.log
+~~~
+
+Snapshots store normalized URLs, crawler identity summaries, and extracted
+release observations. They do not store response bodies, client addresses, raw
+query values, cookies, or captured headers.
+
+Use the snapshot instead of fetching production during a later release check:
+
+~~~bash
+crawlreplay release \
+  --baseline-snapshot production.crawlreplay.json.gz \
+  --origin https://preview.example.net \
+  --format html \
+  access.log > release-impact.html
+~~~
+
+Existing snapshots are not replaced unless `--force` is provided.
+
+## One manifest, one check
+
+~~~bash
+crawlreplay check crawlreplay.toml
+~~~
+
+The manifest declares log inputs, targets, replay limits, path cohorts, report
+formats, and thresholds. Paths are resolved relative to the manifest. See
+[the annotated example](docs/crawlreplay-example.toml).
 
 ## Supported input
 
@@ -83,9 +156,13 @@ Use **--format** with one of:
 - **json** for the versioned machine-readable report
 - **markdown** for a CI job summary
 - **sarif** for SARIF 2.1.0 consumers
+- **html** for a self-contained filterable impact report
 
 Query values are redacted in every report. Terminal output uses color only when
 stdout is an interactive terminal and NO_COLOR is not set.
+
+HTML reports make no external requests. Crawler, cohort, rule, severity, URL,
+and evidence values are escaped before rendering.
 
 Client IP addresses are used in memory when a supported crawler can be checked
 against its published address ranges, then discarded by default. Reports never
@@ -93,6 +170,8 @@ include them. Use **--drop-client-ip=false** only when the address needs to stay
 in memory until the command finishes.
 
 Threshold configuration is documented in [docs/README.md](docs/README.md).
+Every documented finding rule can act as a gate, optionally filtered by
+crawler identity or named path cohort.
 
 ## Exit codes
 
@@ -163,10 +242,10 @@ The composite action lives in action/. It builds this locked source tree before
 running a check. GitHub-hosted runners already provide Rust; a self-hosted
 runner needs Rust 1.86 or newer.
 
-After the v0.1.0 tag is published, use:
+After the v0.2.0 tag is published, use:
 
 ~~~yaml
-- uses: lame13/crawlreplay/action@v0.1.0
+- uses: lame13/crawlreplay/action@v0.2.0
   with:
     command: policy
     old-robots: config/robots.production.txt

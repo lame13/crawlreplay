@@ -1,15 +1,11 @@
-use std::io::IsTerminal;
-use std::path::Path;
 use std::path::PathBuf;
 
 use crawlreplay_core::{
-    classify_crawler, evaluate, verify_identity, Config, ExitCode, IdentityVerdict, LogFormat,
-    OutputFormat, RobotsMatcher, RobotsTxt,
+    evaluate, Finding, IdentityVerdict, LogFormat, OutputFormat, RobotsMatcher, RobotsTxt,
 };
-use crawlreplay_import::LogReader;
-use crawlreplay_report::{JsonReport, MarkdownReport, SarifReport, TerminalReport};
 
 use crate::error::AppError;
+use crate::release_support::{import_classified, parse_cli_cohorts, InputOptions, PathCohort};
 
 pub struct PolicyArgs {
     pub old: PathBuf,
@@ -20,9 +16,17 @@ pub struct PolicyArgs {
     pub verified_only: bool,
     pub log_format: Option<LogFormat>,
     pub thresholds_path: Option<PathBuf>,
+    pub crawlers: Vec<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub cohorts: Vec<String>,
 }
 
-pub async fn execute(args: PolicyArgs) -> Result<i32, AppError> {
+pub struct PolicyAnalysis {
+    pub findings: Vec<Finding>,
+}
+
+pub async fn analyze(args: &PolicyArgs) -> Result<PolicyAnalysis, AppError> {
     let old_text = std::fs::read_to_string(&args.old).map_err(|error| {
         AppError::InvalidArguments(format!(
             "cannot read the old robots file '{}': {error}",
@@ -41,125 +45,60 @@ pub async fn execute(args: PolicyArgs) -> Result<i32, AppError> {
     let new_robots = RobotsTxt::parse(args.new.display().to_string(), &new_text)
         .map_err(|error| AppError::InvalidArguments(format!("new robots file: {error}")))?;
 
-    let old_matcher = RobotsMatcher::new(old_robots);
-    let new_matcher = RobotsMatcher::new(new_robots);
-
-    // Import log records.
-    let mut requests = Vec::new();
-    let mut identities = Vec::new();
-
-    for path in &args.files {
-        let source_id = path.display().to_string();
-        let reader = LogReader::new(&source_id);
-        // The address is retained only long enough to evaluate crawler identity.
-        let mut parser =
-            crawlreplay_import::LogParser::new(&source_id, false, args.log_format.clone());
-        let mut process = |line: &str| {
-            let req = parser.parse_line(line)?;
-            if let Some(mut r) = req {
-                if r.method == "GET" || r.method == "HEAD" {
-                    let claim = classify_crawler(r.user_agent.as_deref().unwrap_or(""));
-                    identities.push(verify_identity(&claim, r.source_ip.as_deref()));
-                    if args.drop_client_ip {
-                        r.source_ip = None;
-                    }
-                    requests.push(r);
-                }
-            }
-            Ok(())
-        };
-        let read_result = if path == Path::new("-") {
-            reader.read_stdin(&mut process)
-        } else {
-            reader.read_file(path, &mut process)
-        };
-        read_result.map_err(|error| {
-            AppError::Import(format!("cannot import log '{}': {error}", path.display()))
-        })?;
-    }
-
-    // Filter by identity if requested.
-    let filter_identity = if args.verified_only {
-        Some(IdentityVerdict::Verified)
-    } else {
-        None
-    };
-
-    // Evaluate policy transitions.
+    let classified = import_classified(&InputOptions {
+        files: &args.files,
+        drop_client_ip: args.drop_client_ip,
+        log_format: &args.log_format,
+        verified_only: args.verified_only,
+        crawlers: &args.crawlers,
+        since: args.since.as_deref(),
+        until: args.until.as_deref(),
+    })?;
+    let requests: Vec<_> = classified
+        .iter()
+        .map(|classified| classified.request.clone())
+        .collect();
+    let identities: Vec<_> = classified
+        .into_iter()
+        .map(|classified| classified.identity)
+        .collect();
+    let filter_identity = args.verified_only.then_some(IdentityVerdict::Verified);
+    let cohorts = parse_cli_cohorts(&args.cohorts)?;
     let mut findings = evaluate(
         &requests,
-        &old_matcher,
-        &new_matcher,
+        &RobotsMatcher::new(old_robots),
+        &RobotsMatcher::new(new_robots),
         &identities,
         filter_identity,
     );
+    attach_cohorts(&mut findings, &cohorts);
+    Ok(PolicyAnalysis { findings })
+}
 
-    // Load threshold config (file or default).
-    let mut config = Config::policy(args.drop_client_ip, args.format.clone());
-    if let Some(ref path) = args.thresholds_path {
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            AppError::InvalidArguments(format!(
-                "cannot read threshold file '{}': {error}",
-                path.display()
-            ))
-        })?;
-        config.thresholds = serde_json::from_str(&text).map_err(|error| {
-            AppError::InvalidArguments(format!(
-                "threshold file '{}' is invalid: {error}",
-                path.display()
-            ))
-        })?;
+pub async fn execute(args: PolicyArgs) -> Result<i32, AppError> {
+    let analysis = analyze(&args).await?;
+    let thresholds = crate::thresholds::load_thresholds(args.thresholds_path.as_deref())?;
+    let mut findings = analysis.findings;
+    let (outcome, exit_code) = crate::thresholds::finalize(&mut findings, &thresholds)?;
+    crate::reporting::write_stdout(&args.format, findings, exit_code)?;
+    for reason in &outcome.reasons {
+        eprintln!("threshold reached: {reason}");
     }
-    crawlreplay_core::apply_severity_overrides(&mut findings, &config.thresholds)
-        .map_err(AppError::InvalidArguments)?;
-    let threshold_outcome = crawlreplay_core::evaluate_thresholds(&findings, &config.thresholds);
-
-    // Render output.
-    let exit_code = if threshold_outcome.failed {
-        ExitCode::ThresholdFailed
-    } else {
-        ExitCode::Ok
-    };
-
-    match args.format {
-        OutputFormat::Terminal => {
-            let is_terminal = atty_is_terminal();
-            let report = TerminalReport::new(findings, is_terminal);
-            report
-                .write(&mut std::io::stdout())
-                .map_err(|error| AppError::Internal(format!("cannot write report: {error}")))?;
-        }
-        OutputFormat::Json => {
-            let report = JsonReport::new(findings, exit_code);
-            report
-                .write(&mut std::io::stdout())
-                .map_err(|error| AppError::Internal(format!("cannot write report: {error}")))?;
-        }
-        OutputFormat::Markdown => {
-            let report = MarkdownReport::new(findings);
-            report
-                .write(&mut std::io::stdout())
-                .map_err(|error| AppError::Internal(format!("cannot write report: {error}")))?;
-        }
-        OutputFormat::Sarif => {
-            let report = SarifReport::new(findings);
-            report
-                .write(&mut std::io::stdout())
-                .map_err(|error| AppError::Internal(format!("cannot write report: {error}")))?;
-        }
-    }
-
-    if threshold_outcome.failed {
-        for reason in &threshold_outcome.reasons {
-            eprintln!("threshold reached: {reason}");
-        }
-    }
-
     Ok(exit_code.as_i32())
 }
 
-fn atty_is_terminal() -> bool {
-    std::io::stdout().is_terminal()
-        && std::env::var_os("NO_COLOR").is_none()
-        && std::env::var("TERM").map_or(true, |term| term != "dumb")
+fn attach_cohorts(findings: &mut [Finding], cohorts: &[PathCohort]) {
+    for finding in findings {
+        let path = finding
+            .url
+            .split_once('?')
+            .map_or(finding.url.as_str(), |(path, _)| path);
+        finding.cohorts = cohorts
+            .iter()
+            .filter(|cohort| cohort.matches(path))
+            .map(|cohort| cohort.name.clone())
+            .collect();
+        finding.cohorts.sort();
+        finding.cohorts.dedup();
+    }
 }

@@ -7,7 +7,7 @@
     "schema_version": {
       "type": "string",
       "description": "Report schema version.",
-      "const": "1.0.0"
+      "const": "1.1.0"
     },
     "tool_version": {
       "type": "string",
@@ -59,7 +59,7 @@
           },
           "crawler": {
             "type": ["string", "null"],
-            "description": "Crawler family associated with this finding."
+            "description": "Crawler family, product, and verification verdict associated with this finding."
           },
           "url": {
             "type": "string",
@@ -89,6 +89,11 @@
             "type": "integer",
             "minimum": 0,
             "description": "Number of requests this finding represents."
+          },
+          "cohorts": {
+            "type": "array",
+            "description": "Path cohorts containing the affected URL.",
+            "items": { "type": "string" }
           }
         },
         "required": [

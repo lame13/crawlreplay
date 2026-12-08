@@ -82,8 +82,11 @@ impl MarkdownReport {
             writeln!(writer)?;
 
             // Bounded table — show top 20.
-            writeln!(writer, "| Severity | URL | Explanation | Requests |")?;
-            writeln!(writer, "| --- | --- | --- | --- |")?;
+            writeln!(
+                writer,
+                "| Severity | Crawler | Cohort | URL | Explanation | Requests |"
+            )?;
+            writeln!(writer, "| --- | --- | --- | --- | --- | --- |")?;
 
             let mut sorted = group.clone();
             sorted.sort_by_key(|finding| std::cmp::Reverse(finding.request_count));
@@ -97,9 +100,19 @@ impl MarkdownReport {
                 };
                 let url = markdown_text(&truncate_chars(&finding.url, 60));
                 let explanation = markdown_text(&finding.explanation);
+                let crawler = finding
+                    .crawler
+                    .as_deref()
+                    .map(markdown_text)
+                    .unwrap_or_else(|| "—".to_string());
+                let cohorts = if finding.cohorts.is_empty() {
+                    "—".to_string()
+                } else {
+                    markdown_text(&finding.cohorts.join(", "))
+                };
                 writeln!(
                     writer,
-                    "| {sev} | {url} | {explanation} | {} |",
+                    "| {sev} | {crawler} | {cohorts} | {url} | {explanation} | {} |",
                     finding.request_count
                 )?;
             }
