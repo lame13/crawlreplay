@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset};
 use crawlreplay_core::{
     classify_crawler, verify_identity, CrawlerExposure, CrawlerIdentity, FetcherConfig,
     IdentityVerdict, LogFormat, ObservedRequest,
 };
 use crawlreplay_import::LogReader;
+use jiff::Timestamp;
 use regex::Regex;
 
 use crate::error::AppError;
@@ -292,7 +292,7 @@ impl PathCohort {
     }
 }
 
-fn parse_time_bound(value: &str, label: &str) -> Result<DateTime<FixedOffset>, AppError> {
+fn parse_time_bound(value: &str, label: &str) -> Result<Timestamp, AppError> {
     parse_timestamp(value).ok_or_else(|| {
         AppError::InvalidArguments(format!(
             "--{label} must be RFC 3339 or Nginx log time, got an unsupported value"
@@ -300,11 +300,12 @@ fn parse_time_bound(value: &str, label: &str) -> Result<DateTime<FixedOffset>, A
     })
 }
 
-fn parse_timestamp(value: &str) -> Option<DateTime<FixedOffset>> {
+fn parse_timestamp(value: &str) -> Option<Timestamp> {
     let value = value.trim();
-    DateTime::parse_from_rfc3339(value)
+    value
+        .parse::<Timestamp>()
         .ok()
-        .or_else(|| DateTime::parse_from_str(value, "%d/%b/%Y:%H:%M:%S %z").ok())
+        .or_else(|| Timestamp::strptime("%d/%b/%Y:%H:%M:%S %z", value).ok())
 }
 
 fn crawler_matches(identity: &CrawlerIdentity, filter: &str) -> bool {
