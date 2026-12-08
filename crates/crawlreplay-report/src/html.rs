@@ -85,7 +85,7 @@ code {{ overflow-wrap:anywhere; }}
 <div class="card"><span>Decision</span><strong>{decision}</strong></div>
 <div class="card"><span>Findings</span><strong>{finding_count}</strong></div>
 <div class="card"><span>Unique URLs</span><strong>{unique_urls}</strong></div>
-<div class="card"><span>Weighted requests</span><strong>{weighted_requests}</strong></div>
+<div class="card"><span>Requests across findings</span><strong>{weighted_requests}</strong></div>
 </section>"#,
             tool_version = html_text(env!("CARGO_PKG_VERSION")),
             decision = html_text(self.decision_label()),
@@ -100,14 +100,14 @@ code {{ overflow-wrap:anywhere; }}
 <script>
 const controls = ['rule','severity','crawler','cohort','query'];
 function applyFilters() {{
-  const values = Object.fromEntries(controls.map(id => [id, document.getElementById(id).value.toLowerCase()]));
+  const values = Object.fromEntries(controls.map(id => [id, document.getElementById(id).value]));
   for (const row of document.querySelectorAll('#findings tbody tr')) {{
     const text = row.textContent.toLowerCase();
     const visible = (!values.rule || values.rule === row.dataset.rule)
       && (!values.severity || values.severity === row.dataset.severity)
-      && (!values.crawler || row.dataset.crawler.includes(values.crawler))
-      && (!values.cohort || row.dataset.cohort.includes(values.cohort))
-      && (!values.query || text.includes(values.query));
+      && (!values.crawler || row.dataset.crawler.includes(values.crawler.toLowerCase()))
+      && (!values.cohort || JSON.parse(row.dataset.cohort).includes(values.cohort))
+      && (!values.query || text.includes(values.query.toLowerCase()));
     row.hidden = !visible;
   }}
 }}
@@ -246,7 +246,7 @@ for (const id of controls) document.getElementById(id).addEventListener('input',
                 rule_id = html_text(&finding.rule_id),
                 severity = severity,
                 crawler_attr = html_text(&crawler.to_lowercase()),
-                cohort_attr = html_text(&cohorts.to_lowercase()),
+                cohort_attr = html_text(&serde_json::to_string(&finding.cohorts)?),
                 rule = html_text(&human_rule_name(&finding.rule_id)),
                 crawler = html_text(crawler),
                 url = html_text(&finding.url),

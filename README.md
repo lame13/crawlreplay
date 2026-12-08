@@ -12,7 +12,7 @@ It supports:
 - **Manifest check:** run policy and release checks together from one
   `crawlreplay.toml` file.
 - **Baseline snapshots:** capture reusable, privacy-safe baseline evidence for
-  offline release comparisons.
+  release comparisons that only need a live candidate.
 
 This is pre-release software. Review the privacy and network-safety sections
 before using production logs.
@@ -31,7 +31,7 @@ The release workflow runs only when a `v*` tag is pushed.
 
 ## Prebuilt binaries
 
-The `v0.2.0` release workflow builds:
+Each release tag builds archives for the following platforms.
 
 - Linux x86_64 (`x86_64-unknown-linux-musl`)
 - Windows x86_64
@@ -40,9 +40,9 @@ The `v0.2.0` release workflow builds:
 - Android arm64 command-line binary for Termux or ADB
 
 Each archive includes the binary, license, and README. Releases also publish
-`SHA256SUMS`. The Android artifact is a CLI binary, not an APK. macOS archives
-are ad-hoc signed but not notarized; Gatekeeper may require an explicit
-one-time approval on first launch.
+`SHA256SUMS`. The Android binary runs in a shell on the device. The macOS
+archives use ad-hoc signatures. Gatekeeper may ask for approval on first
+launch because the builds are unnotarized.
 
 ## Check a robots.txt change
 
@@ -113,7 +113,9 @@ Snapshots store normalized URLs, crawler identity summaries, and extracted
 release observations. They do not store response bodies, client addresses, raw
 query values, cookies, or captured headers.
 
-Use the snapshot instead of fetching production during a later release check:
+A later release check fetches only the candidate. For each URL it uses the
+same HTTP method as the snapshot. When both GET and HEAD appear in the capture
+logs, the snapshot uses GET so it can record the page content.
 
 ~~~bash
 crawlreplay release \
@@ -242,10 +244,10 @@ The composite action lives in action/. It builds this locked source tree before
 running a check. GitHub-hosted runners already provide Rust; a self-hosted
 runner needs Rust 1.86 or newer.
 
-After the v0.2.0 tag is published, use:
+After the v0.2.1 tag is published, use:
 
 ~~~yaml
-- uses: lame13/crawlreplay/action@v0.2.0
+- uses: lame13/crawlreplay/action@v0.2.1
   with:
     command: policy
     old-robots: config/robots.production.txt

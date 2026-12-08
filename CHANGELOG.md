@@ -1,38 +1,52 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## [0.2.1] - 2026-12-08
 
-The project uses semantic versioning.
+- A manifest can now run both checks on logs piped through stdin. Both checks
+  see the same requests. Incomplete release targets and a zero URL limit now
+  produce a configuration error.
+- Snapshot comparisons use the same HTTP method on both sides. If the capture
+  logs contain both HEAD and GET for a page, crawlreplay uses GET so it can
+  compare the page content.
+- Release findings now point to a log line from the crawler named in the
+  finding. A page with several broken hreflang links counts its traffic once
+  toward that rule’s threshold.
+- Comparing two deployments at the same address no longer flags links to that
+  address as preview leaks. On a separate preview site, a new hreflang leak
+  is reported even if another language already had one.
+- The HTML severity filter now shows the selected severity. Selecting a path
+  group matches its full name, so choosing `blog` leaves out `blog-archive`.
+  Terminal and SARIF reports now include path groups too.
+- SARIF reports use the field names expected by code-scanning tools and link
+  to the published SARIF 2.1.0 schema.
+- Very small request rates and oversized concurrency settings now give a
+  configuration error when they exceed the supported range. At slow rates,
+  the first request starts immediately.
+- The release checksum file now lists just the downloadable archives, so
+  `sha256sum -c SHA256SUMS` can verify them.
 
 ## [0.2.0] - 2026-12-08
 
-### Added
-
-- Release replay now verifies crawler identity from source addresses, aggregates
-  sampled URLs by crawler family/product/verdict, and emits per-crawler findings.
-- `--verified-only`, `--crawler`, `--since`, `--until`, and repeated
-  `--cohort NAME=PATTERN` filters for crawler-aware traffic selection.
-- Named path cohorts in policy, release, terminal, JSON, Markdown, SARIF, and
-  HTML reports.
-- `snapshot create` for versioned, gzip-compressed, privacy-safe baseline
-  observation packs and `release --baseline-snapshot` for offline comparisons.
-- `crawlreplay.toml` manifests and `crawlreplay check` for running policy and
-  release checks from one command.
-- Self-contained filterable HTML reports through `--format html`.
-- JSON report schema `1.1.0` adds optional cohort labels to findings.
-- Thresholds for every documented finding rule, with optional identity and
-  cohort filters.
-- Snapshot and report schema documentation, an example manifest, and end-to-end
-  tests for manifest checks and snapshot-based release comparisons.
-- Tag-driven release workflow for Linux x86_64, Windows x86_64, macOS arm64 and
-  x86_64, and an Android arm64 CLI archive, with `SHA256SUMS`.
-
-### Changed
-
-- Release findings now retain crawler attribution instead of anonymous URL
-  evidence.
-- Markdown reports include crawler and cohort columns.
-- Terminal unique-URL totals are deduplicated across crawler cohorts.
+- Release reports show which crawlers visited each affected URL, how many
+  requests they made, and whether their source addresses could be verified.
+  Use `--verified-only`, `--crawler`, `--since`, and `--until` to narrow a run.
+- Group paths with a name such as `--cohort 'products=/products/*'`. Any
+  finding rule can now fail a check, and each threshold can target a specific
+  crawler or path group. JSON report schema 1.1.0 adds the optional `cohorts`
+  field.
+- Capture production once with `snapshot create`, then compare a candidate
+  against it with `release --baseline-snapshot`. The compressed snapshot keeps
+  the observations needed for comparison and omits response bodies, client
+  addresses, and raw query values.
+- Put your logs, targets, thresholds, and report formats in `crawlreplay.toml`.
+  Run `crawlreplay check crawlreplay.toml` to check a robots.txt change and a
+  deployment together.
+- Open a self-contained report in your browser with `--format html`. Markdown
+  reports also show the crawler and path group for each finding. Terminal
+  summaries count each URL once per rule across crawlers.
+- The release workflow packages the CLI for Linux and Windows on x86_64, macOS
+  on Apple Silicon and Intel, and Android on arm64. Each release includes a
+  SHA-256 checksum for each archive.
 
 ## [0.1.0] - 2026-08-01
 

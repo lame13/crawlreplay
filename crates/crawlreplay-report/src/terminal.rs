@@ -56,7 +56,7 @@ impl TerminalReport {
 
         // Grouped findings.
         for (rule_id, group) in &by_rule {
-            let total_requests: u64 = group.iter().map(|f| f.request_count).sum();
+            let total_requests = crawlreplay_core::rule_request_count(group);
             let unique_urls = group
                 .iter()
                 .map(|finding| finding.url.as_str())
@@ -81,9 +81,14 @@ impl TerminalReport {
             sorted.sort_by_key(|finding| std::cmp::Reverse(finding.request_count));
             for finding in sorted.iter().take(10) {
                 let severity_str = self.severity_label(finding.severity);
+                let cohorts = if finding.cohorts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", terminal_text(&finding.cohorts.join(", ")))
+                };
                 writeln!(
                     writer,
-                    "  {severity_str}  {}  {}  {}",
+                    "  {severity_str}  {}  {}{cohorts}  {}",
                     terminal_text(finding.crawler.as_deref().unwrap_or("no crawler cohort")),
                     terminal_text(&finding.url),
                     terminal_text(&finding.explanation)

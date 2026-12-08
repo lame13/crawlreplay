@@ -54,15 +54,16 @@ pub struct Fetcher {
     client: Client,
     config: FetcherConfig,
     semaphore: Arc<Semaphore>,
-    last_request: Mutex<std::time::Instant>,
+    last_request: Mutex<Option<std::time::Instant>>,
 }
 
 impl Fetcher {
     pub fn new(config: FetcherConfig) -> Result<Self, FetchError> {
-        if config.concurrency == 0 {
-            return Err(FetchError::RequestBuild(
-                "concurrency must be at least 1".to_string(),
-            ));
+        if !(1..=Semaphore::MAX_PERMITS).contains(&config.concurrency) {
+            return Err(FetchError::RequestBuild(format!(
+                "concurrency must be between 1 and {}",
+                Semaphore::MAX_PERMITS
+            )));
         }
 
         for origin in &config.allowed_origins {
@@ -95,7 +96,7 @@ impl Fetcher {
             client,
             config,
             semaphore,
-            last_request: Mutex::new(std::time::Instant::now() - Duration::from_secs(60)),
+            last_request: Mutex::new(None),
         })
     }
 
@@ -231,11 +232,12 @@ impl Fetcher {
         }
 
         let mut last = self.last_request.lock().await;
-        let elapsed = last.elapsed();
-        if elapsed < self.config.min_interval {
-            tokio::time::sleep(self.config.min_interval - elapsed).await;
+        if let Some(remaining) =
+            last.and_then(|previous| self.config.min_interval.checked_sub(previous.elapsed()))
+        {
+            tokio::time::sleep(remaining).await;
         }
-        *last = std::time::Instant::now();
+        *last = Some(std::time::Instant::now());
     }
 
     fn validate_target(&self, url: &url::Url) -> Result<(), FetchError> {

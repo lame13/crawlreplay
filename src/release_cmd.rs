@@ -3,37 +3,31 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crawlreplay_core::{
-    compare_observations, CrawlerExposure, ExitCode, Fetcher, FetcherConfig, Finding, FindingRule,
-    LogFormat, ObservedRequest, OutputFormat, SnapshotEntry,
+    compare_observations, ExitCode, Fetcher, FetcherConfig, Finding, FindingRule, OutputFormat,
+    SnapshotEntry,
 };
 use tokio::task::JoinSet;
 
 use crate::error::AppError;
 use crate::release_support::{
-    deterministic_sample, group_requests, import_classified, join_origin_and_path,
-    parse_cli_cohorts, validate_origin, InputOptions, RequestGroup,
+    deterministic_sample, fetcher_config, group_requests, import_classified, join_origin_and_path,
+    parse_cli_cohorts, validate_origin, ClassifiedRequest, CrawlerSample, InputOptions,
+    RequestGroup,
 };
 
 pub struct ReleaseArgs {
     pub origin: String,
     pub baseline_origin: Option<String>,
     pub baseline_snapshot: Option<PathBuf>,
-    pub files: Vec<PathBuf>,
     pub format: OutputFormat,
     pub concurrency: usize,
     pub timeout: u64,
-    pub drop_client_ip: bool,
     pub max_urls: Option<usize>,
     pub seed: u64,
-    pub log_format: Option<LogFormat>,
     pub allow_private: bool,
     pub replay_query_values: bool,
     pub requests_per_second: f64,
     pub thresholds_path: Option<PathBuf>,
-    pub verified_only: bool,
-    pub crawlers: Vec<String>,
-    pub since: Option<String>,
-    pub until: Option<String>,
     pub cohorts: Vec<String>,
 }
 
@@ -44,9 +38,8 @@ pub struct ReleaseAnalysis {
 
 #[derive(Clone)]
 struct ReplayTarget {
-    request: ObservedRequest,
-    request_count: u64,
-    crawlers: Vec<CrawlerExposure>,
+    method: String,
+    crawlers: Vec<CrawlerSample>,
     cohorts: Vec<String>,
     baseline_url: String,
     candidate_url: String,
@@ -64,18 +57,13 @@ struct BaselineSource {
     fetcher: Option<Arc<Fetcher>>,
 }
 
-pub async fn analyze(args: &ReleaseArgs) -> Result<ReleaseAnalysis, AppError> {
+pub async fn analyze(
+    args: &ReleaseArgs,
+    classified: Vec<ClassifiedRequest>,
+) -> Result<ReleaseAnalysis, AppError> {
     let candidate_origin = validate_origin(&args.origin, "candidate")?;
     let baseline = load_baseline(args)?;
-    let classified = import_classified(&InputOptions {
-        files: &args.files,
-        drop_client_ip: args.drop_client_ip,
-        log_format: &args.log_format,
-        verified_only: args.verified_only,
-        crawlers: &args.crawlers,
-        since: args.since.as_deref(),
-        until: args.until.as_deref(),
-    })?;
+
     if classified.is_empty() {
         return Err(AppError::Import(
             "no replayable GET or HEAD requests matched the input filters".to_string(),
@@ -103,7 +91,7 @@ pub async fn analyze(args: &ReleaseArgs) -> Result<ReleaseAnalysis, AppError> {
         Fetcher::new(FetcherConfig {
             allowed_origins: vec![candidate_origin.clone()],
             allow_private: args.allow_private,
-            ..fetcher_config(args)?
+            ..fetcher_config(args.concurrency, args.timeout, args.requests_per_second)?
         })
         .map_err(|error| AppError::InvalidArguments(format!("candidate fetch policy: {error}")))?,
     );
@@ -125,8 +113,9 @@ pub async fn analyze(args: &ReleaseArgs) -> Result<ReleaseAnalysis, AppError> {
     })
 }
 
-pub async fn execute(args: ReleaseArgs) -> Result<i32, AppError> {
-    let analysis = analyze(&args).await?;
+pub async fn execute(args: ReleaseArgs, input: InputOptions) -> Result<i32, AppError> {
+    let classified = import_classified(&input)?;
+    let analysis = analyze(&args, classified).await?;
     let thresholds = crate::thresholds::load_thresholds(args.thresholds_path.as_deref())?;
     let mut findings = analysis.findings;
     let (outcome, threshold_exit) = crate::thresholds::finalize(&mut findings, &thresholds)?;
@@ -159,7 +148,7 @@ fn load_baseline(args: &ReleaseArgs) -> Result<BaselineSource, AppError> {
                 Fetcher::new(FetcherConfig {
                     allowed_origins: vec![origin.clone()],
                     allow_private: false,
-                    ..fetcher_config(args)?
+                    ..fetcher_config(args.concurrency, args.timeout, args.requests_per_second)?
                 })
                 .map_err(|error| {
                     AppError::InvalidArguments(format!("baseline fetch policy: {error}"))
@@ -189,30 +178,6 @@ fn load_baseline(args: &ReleaseArgs) -> Result<BaselineSource, AppError> {
     }
 }
 
-fn fetcher_config(args: &ReleaseArgs) -> Result<FetcherConfig, AppError> {
-    let min_interval = if args.requests_per_second == 0.0 {
-        std::time::Duration::ZERO
-    } else {
-        let seconds = 1.0 / args.requests_per_second;
-        if !seconds.is_finite() {
-            return Err(AppError::InvalidArguments(
-                "--requests-per-second is invalid".to_string(),
-            ));
-        }
-        std::time::Duration::from_secs_f64(seconds)
-    };
-    Ok(FetcherConfig {
-        concurrency: args.concurrency,
-        connect_timeout: std::time::Duration::from_secs(5),
-        request_timeout: std::time::Duration::from_secs(args.timeout),
-        max_response_bytes: 5 * 1024 * 1024,
-        max_redirects: 10,
-        allowed_origins: vec![],
-        allow_private: false,
-        min_interval,
-    })
-}
-
 fn target_from_group(
     group: RequestGroup,
     baseline_origin: &str,
@@ -222,8 +187,7 @@ fn target_from_group(
     let fetch_path = group.request.fetch_path(replay_query_values);
     let public_path = group.request.normalized_path();
     ReplayTarget {
-        request: group.request,
-        request_count: group.request_count,
+        method: group.request.method,
         crawlers: group.crawlers,
         cohorts: group.cohorts,
         baseline_url: join_origin_and_path(baseline_origin, &fetch_path),
@@ -288,15 +252,8 @@ async fn replay_target(
     candidate_fetcher: Arc<Fetcher>,
     candidate_origin: Arc<str>,
 ) -> ReplayResult {
-    let source_ref = format!(
-        "{}:{}",
-        target.request.source_id, target.request.record_number
-    );
     let baseline = if let Some(fetcher) = baseline_fetcher {
-        match fetcher
-            .fetch(&target.baseline_url, &target.request.method)
-            .await
-        {
+        match fetcher.fetch(&target.baseline_url, &target.method).await {
             Ok(observation) => observation,
             Err(error) => {
                 return ReplayResult {
@@ -304,8 +261,6 @@ async fn replay_target(
                         vec![fetch_failure_finding(
                             FindingRule::BaselineFailure,
                             &target.public_url,
-                            target.request_count,
-                            source_ref,
                             error.to_string(),
                         )],
                         &target,
@@ -330,8 +285,6 @@ async fn replay_target(
                         vec![fetch_failure_finding(
                             FindingRule::BaselineFailure,
                             &target.public_url,
-                            target.request_count,
-                            source_ref,
                             error
                                 .clone()
                                 .unwrap_or_else(|| "snapshot has no observation".to_string()),
@@ -347,8 +300,6 @@ async fn replay_target(
                         vec![fetch_failure_finding(
                             FindingRule::BaselineFailure,
                             &target.public_url,
-                            target.request_count,
-                            source_ref,
                             "URL is missing from the baseline snapshot".to_string(),
                         )],
                         &target,
@@ -360,7 +311,7 @@ async fn replay_target(
     };
 
     let candidate = match candidate_fetcher
-        .fetch(&target.candidate_url, &target.request.method)
+        .fetch(&target.candidate_url, &baseline.method)
         .await
     {
         Ok(observation) => observation,
@@ -370,8 +321,6 @@ async fn replay_target(
                     vec![fetch_failure_finding(
                         FindingRule::CandidateFailure,
                         &target.public_url,
-                        target.request_count,
-                        source_ref,
                         error.to_string(),
                     )],
                     &target,
@@ -393,25 +342,20 @@ async fn replay_target(
     }
 }
 
-fn attach_crawler_findings(mut findings: Vec<Finding>, target: &ReplayTarget) -> Vec<Finding> {
-    let source_ref = format!(
-        "{}:{}",
-        target.request.source_id, target.request.record_number
-    );
+fn attach_crawler_findings(findings: Vec<Finding>, target: &ReplayTarget) -> Vec<Finding> {
     let mut output = Vec::new();
-    for exposure in &target.crawlers {
+    for sample in &target.crawlers {
+        let exposure = &sample.exposure;
         let label = exposure.identity.report_label();
         let slug = exposure.identity.key_slug();
-        for finding in &mut findings {
+        for finding in &findings {
             let mut finding = finding.clone();
             finding.crawler = Some(label.clone());
             finding.request_count = exposure.request_count;
             finding.cohorts = target.cohorts.clone();
             finding.fingerprint = format!("{}:{slug}", finding.fingerprint);
             finding.sort_key = format!("{}:{slug}", finding.sort_key);
-            if !finding.source_refs.contains(&source_ref) {
-                finding.source_refs.push(source_ref.clone());
-            }
+            finding.source_refs.push(sample.source_ref.clone());
             output.push(finding);
         }
     }
@@ -419,13 +363,7 @@ fn attach_crawler_findings(mut findings: Vec<Finding>, target: &ReplayTarget) ->
     output
 }
 
-fn fetch_failure_finding(
-    rule: FindingRule,
-    public_url: &str,
-    request_count: u64,
-    source_ref: String,
-    error: String,
-) -> Finding {
+fn fetch_failure_finding(rule: FindingRule, public_url: &str, error: String) -> Finding {
     let rule_id = rule.id();
     let subject = if rule == FindingRule::BaselineFailure {
         "Baseline"
@@ -441,12 +379,12 @@ fn fetch_failure_finding(
         before: None,
         after: Some(format!("fetch failed: {error}")),
         explanation: format!("{subject} fetch failed: {error}"),
-        source_refs: vec![source_ref],
+        source_refs: vec![],
         sort_key: format!(
             "{:04}:{rule_id}:{public_url}",
             rule.default_severity() as u8
         ),
-        request_count,
+        request_count: 1,
         cohorts: vec![],
     }
 }

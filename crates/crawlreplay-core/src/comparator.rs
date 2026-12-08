@@ -49,6 +49,8 @@ pub fn compare_observations(
     candidate_origin: Option<&str>,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
+    // A snapshot can be compared with a later deployment on the same origin.
+    let candidate_origin = candidate_origin.filter(|origin| !url_has_origin(url, origin));
 
     // Status comparison.
     findings.extend(compare_status(url, baseline, candidate));
@@ -256,7 +258,7 @@ fn compare_canonical(
                 |origin| map_candidate_url_to_public(after, url, origin),
             );
 
-            if before != &normalized_after {
+            if before != after && before != &normalized_after {
                 findings.push(Finding {
                     rule_id: FindingRule::CanonicalChanged.id().to_string(),
                     fingerprint: format!("canonical_changed:{url}"),
@@ -367,21 +369,21 @@ fn compare_hreflang(
         .iter()
         .map(|link| (link.lang.as_str(), link.href.as_str()))
         .collect();
-    let candidate_links: std::collections::BTreeMap<&str, String> = candidate
+    let candidate_links: std::collections::BTreeMap<&str, &str> = candidate
         .hreflang
         .iter()
-        .map(|link| {
-            let href = candidate_origin.map_or_else(
-                || link.href.clone(),
-                |origin| map_candidate_url_to_public(&link.href, url, origin),
-            );
-            (link.lang.as_str(), href)
-        })
+        .map(|link| (link.lang.as_str(), link.href.as_str()))
         .collect();
     let changed: Vec<&str> = baseline_links
         .iter()
         .filter_map(|(lang, href)| {
-            (candidate_links.get(lang).map(String::as_str) != Some(*href)).then_some(*lang)
+            let matches = candidate_links.get(lang).is_some_and(|after| {
+                after == href
+                    || candidate_origin.is_some_and(|origin| {
+                        map_candidate_url_to_public(after, url, origin) == *href
+                    })
+            });
+            (!matches).then_some(*lang)
         })
         .collect();
 
@@ -429,7 +431,7 @@ fn compare_hreflang(
                 && !baseline
                     .hreflang
                     .iter()
-                    .any(|baseline_link| url_has_origin(&baseline_link.href, origin))
+                    .any(|link| link.lang == h.lang && url_has_origin(&link.href, origin))
             {
                 findings.push(Finding {
                     rule_id: FindingRule::HreflangChanged.id().to_string(),
@@ -642,6 +644,51 @@ mod tests {
         assert!(findings
             .iter()
             .all(|finding| { !finding.after.as_deref().unwrap_or_default().contains('?') }));
+    }
+
+    #[test]
+    fn new_links_to_the_public_site_are_not_preview_leaks() {
+        let public = "https://example.com/page";
+        let baseline = observation(public);
+        let mut candidate = observation(public);
+        candidate.canonical = Some(public.into());
+        candidate.hreflang.push(HreflangLink {
+            lang: "en".into(),
+            href: public.into(),
+        });
+        let findings =
+            compare_observations(public, &baseline, &candidate, Some("https://example.com"));
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].rule_id, "canonical_changed");
+    }
+
+    #[test]
+    fn an_existing_hreflang_leak_does_not_hide_another_language() {
+        let public = "https://example.com/page";
+        let preview = "https://preview.example/page";
+        let mut baseline = observation(public);
+        baseline.hreflang.push(HreflangLink {
+            lang: "en".into(),
+            href: preview.into(),
+        });
+        let mut candidate = baseline.clone();
+        candidate.hreflang.push(HreflangLink {
+            lang: "fr".into(),
+            href: preview.into(),
+        });
+        let findings = compare_observations(
+            public,
+            &baseline,
+            &candidate,
+            Some("https://preview.example"),
+        );
+        assert_eq!(findings.len(), 1);
+        let leaks: Vec<_> = findings
+            .iter()
+            .filter(|f| f.severity == Severity::Critical)
+            .collect();
+        assert_eq!(leaks.len(), 1);
+        assert!(leaks[0].fingerprint.ends_with(":fr"));
     }
 
     #[test]

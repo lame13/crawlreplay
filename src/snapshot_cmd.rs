@@ -1,36 +1,29 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crawlreplay_core::{ExitCode, Fetcher, FetcherConfig, LogFormat, SnapshotEntry, SnapshotPack};
+use crawlreplay_core::{ExitCode, Fetcher, FetcherConfig, SnapshotEntry, SnapshotPack};
 use tokio::task::JoinSet;
 
 use crate::error::AppError;
 use crate::release_support::{
-    deterministic_sample, group_requests, import_classified, join_origin_and_path, validate_origin,
-    InputOptions, RequestGroup,
+    deterministic_sample, fetcher_config, group_requests, import_classified, join_origin_and_path,
+    validate_origin, InputOptions, RequestGroup,
 };
 
 pub struct SnapshotArgs {
     pub origin: String,
     pub output: PathBuf,
     pub force: bool,
-    pub files: Vec<PathBuf>,
     pub concurrency: usize,
     pub timeout: u64,
-    pub drop_client_ip: bool,
     pub max_urls: Option<usize>,
     pub seed: u64,
-    pub log_format: Option<LogFormat>,
     pub allow_private: bool,
     pub replay_query_values: bool,
     pub requests_per_second: f64,
-    pub verified_only: bool,
-    pub crawlers: Vec<String>,
-    pub since: Option<String>,
-    pub until: Option<String>,
 }
 
-pub async fn execute(args: SnapshotArgs) -> Result<i32, AppError> {
+pub async fn execute(args: SnapshotArgs, input: InputOptions) -> Result<i32, AppError> {
     if !args.force && args.output.exists() {
         return Err(AppError::InvalidArguments(format!(
             "baseline snapshot '{}' already exists; use --force to replace it",
@@ -50,15 +43,7 @@ pub async fn execute(args: SnapshotArgs) -> Result<i32, AppError> {
         }
     }
     let origin = validate_origin(&args.origin, "baseline")?;
-    let classified = import_classified(&InputOptions {
-        files: &args.files,
-        drop_client_ip: args.drop_client_ip,
-        log_format: &args.log_format,
-        verified_only: args.verified_only,
-        crawlers: &args.crawlers,
-        since: args.since.as_deref(),
-        until: args.until.as_deref(),
-    })?;
+    let classified = import_classified(&input)?;
     if classified.is_empty() {
         return Err(AppError::Import(
             "no replayable GET or HEAD requests matched the input filters".to_string(),
@@ -73,7 +58,7 @@ pub async fn execute(args: SnapshotArgs) -> Result<i32, AppError> {
         Fetcher::new(FetcherConfig {
             allowed_origins: vec![origin.clone()],
             allow_private: args.allow_private,
-            ..fetcher_config(&args)?
+            ..fetcher_config(args.concurrency, args.timeout, args.requests_per_second)?
         })
         .map_err(|error| AppError::InvalidArguments(format!("baseline fetch policy: {error}")))?,
     );
@@ -98,30 +83,6 @@ pub async fn execute(args: SnapshotArgs) -> Result<i32, AppError> {
     } else {
         Ok(ExitCode::Ok.as_i32())
     }
-}
-
-fn fetcher_config(args: &SnapshotArgs) -> Result<FetcherConfig, AppError> {
-    let min_interval = if args.requests_per_second == 0.0 {
-        std::time::Duration::ZERO
-    } else {
-        let seconds = 1.0 / args.requests_per_second;
-        if !seconds.is_finite() {
-            return Err(AppError::InvalidArguments(
-                "--requests-per-second is invalid".to_string(),
-            ));
-        }
-        std::time::Duration::from_secs_f64(seconds)
-    };
-    Ok(FetcherConfig {
-        concurrency: args.concurrency,
-        connect_timeout: std::time::Duration::from_secs(5),
-        request_timeout: std::time::Duration::from_secs(args.timeout),
-        max_response_bytes: 5 * 1024 * 1024,
-        max_redirects: 10,
-        allowed_origins: vec![],
-        allow_private: false,
-        min_interval,
-    })
 }
 
 async fn fetch_entries(
@@ -155,7 +116,11 @@ async fn fetch_entries(
                 SnapshotEntry {
                     public_url,
                     request_count: group.request_count,
-                    crawlers: group.crawlers,
+                    crawlers: group
+                        .crawlers
+                        .into_iter()
+                        .map(|sample| sample.exposure)
+                        .collect(),
                     observation,
                     error,
                 }

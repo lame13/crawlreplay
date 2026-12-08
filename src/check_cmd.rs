@@ -9,34 +9,20 @@ use crate::release_cmd::{self, ReleaseArgs};
 
 pub async fn execute(manifest_path: PathBuf) -> Result<i32, AppError> {
     let manifest = load_manifest(&manifest_path)?;
-    if manifest.policy.is_none()
-        && (manifest.targets.candidate_origin.is_none()
-            || (manifest.targets.baseline_origin.is_none()
-                && manifest.targets.baseline_snapshot.is_none()))
-    {
-        return Err(AppError::InvalidArguments(
-            "manifest must configure a policy check or a release check with candidate and baseline"
-                .to_string(),
-        ));
-    }
+    let classified = crate::release_support::import_classified(&manifest.input)?;
 
     let mut findings = Vec::new();
     if let Some((old, new)) = &manifest.policy {
-        let analysis = policy_cmd::analyze(&PolicyArgs {
-            old: old.clone(),
-            new: new.clone(),
-            files: manifest.logs.clone(),
-            format: OutputFormat::Terminal,
-            drop_client_ip: manifest.drop_client_ip,
-            verified_only: manifest.verified_only,
-            log_format: manifest.log_format.clone(),
-            thresholds_path: None,
-            crawlers: manifest.crawlers.clone(),
-            since: manifest.since.clone(),
-            until: manifest.until.clone(),
-            cohorts: manifest.cohorts.clone(),
-        })
-        .await?;
+        let analysis = policy_cmd::analyze(
+            &PolicyArgs {
+                old: old.clone(),
+                new: new.clone(),
+                format: OutputFormat::Terminal,
+                thresholds_path: None,
+                cohorts: manifest.cohorts.clone(),
+            },
+            &classified,
+        )?;
         findings.extend(analysis.findings);
     }
 
@@ -44,28 +30,24 @@ pub async fn execute(manifest_path: PathBuf) -> Result<i32, AppError> {
     let mut release_succeeded = false;
     if let Some(candidate_origin) = &manifest.targets.candidate_origin {
         release_attempted = true;
-        let analysis = release_cmd::analyze(&ReleaseArgs {
-            origin: candidate_origin.clone(),
-            baseline_origin: manifest.targets.baseline_origin.clone(),
-            baseline_snapshot: manifest.targets.baseline_snapshot.clone(),
-            files: manifest.logs.clone(),
-            format: OutputFormat::Terminal,
-            concurrency: manifest.replay.concurrency,
-            timeout: manifest.replay.timeout,
-            drop_client_ip: manifest.drop_client_ip,
-            max_urls: manifest.replay.max_urls,
-            seed: manifest.replay.seed,
-            log_format: manifest.log_format.clone(),
-            allow_private: manifest.replay.allow_private,
-            replay_query_values: manifest.replay.replay_query_values,
-            requests_per_second: manifest.replay.requests_per_second,
-            thresholds_path: None,
-            verified_only: manifest.verified_only,
-            crawlers: manifest.crawlers.clone(),
-            since: manifest.since.clone(),
-            until: manifest.until.clone(),
-            cohorts: manifest.cohorts.clone(),
-        })
+        let analysis = release_cmd::analyze(
+            &ReleaseArgs {
+                origin: candidate_origin.clone(),
+                baseline_origin: manifest.targets.baseline_origin.clone(),
+                baseline_snapshot: manifest.targets.baseline_snapshot.clone(),
+                format: OutputFormat::Terminal,
+                concurrency: manifest.replay.concurrency,
+                timeout: manifest.replay.timeout,
+                max_urls: manifest.replay.max_urls,
+                seed: manifest.replay.seed,
+                allow_private: manifest.replay.allow_private,
+                replay_query_values: manifest.replay.replay_query_values,
+                requests_per_second: manifest.replay.requests_per_second,
+                thresholds_path: None,
+                cohorts: manifest.cohorts.clone(),
+            },
+            classified,
+        )
         .await?;
         release_succeeded = analysis.successful_comparisons > 0;
         findings.extend(analysis.findings);

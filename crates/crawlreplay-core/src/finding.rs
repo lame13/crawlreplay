@@ -106,3 +106,14 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cohorts: Vec<String>,
 }
+
+/// Count the historical traffic affected by one rule. Multiple details about
+/// the same URL and crawler represent the same group of requests.
+pub fn rule_request_count(findings: &[&Finding]) -> u64 {
+    let mut traffic = std::collections::BTreeMap::new();
+    for finding in findings {
+        let count = traffic.entry((&finding.url, &finding.crawler)).or_insert(0);
+        *count = finding.request_count.max(*count);
+    }
+    traffic.values().sum()
+}

@@ -22,7 +22,7 @@
         "properties": {
           "public_url": {
             "type": "string",
-            "format": "uri"
+            "description": "Public URL with each query value replaced by the literal <REDACTED>."
           },
           "request_count": {
             "type": "integer",

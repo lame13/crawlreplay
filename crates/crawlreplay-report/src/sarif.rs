@@ -1,9 +1,24 @@
 use std::io::Write;
 
 use crawlreplay_core::{Finding, Severity};
+use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use serde::Serialize;
 
 use crate::error::ReportError;
+
+// Keep URI delimiters and existing percent escapes. Escape display text such
+// as the angle brackets in a redacted query before using it as a location.
+const URI_ESCAPES: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'<')
+    .add(b'>')
+    .add(b'\\')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
 
 /// SARIF 2.1.0 report for GitHub code scanning.
 pub struct SarifReport {
@@ -39,6 +54,7 @@ struct SarifDriver {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SarifRule {
     id: String,
     name: String,
@@ -58,6 +74,7 @@ struct SarifMessage {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SarifResult {
     rule_id: String,
     rule_index: usize,
@@ -66,6 +83,13 @@ struct SarifResult {
     locations: Vec<SarifLocation>,
     #[serde(rename = "partialFingerprints")]
     partial_fingerprints: SarifFingerprints,
+    properties: SarifProperties,
+}
+
+#[derive(Serialize)]
+struct SarifProperties {
+    crawler: Option<String>,
+    cohorts: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -140,18 +164,26 @@ impl SarifReport {
                     },
                     locations: vec![SarifLocation {
                         physical_location: SarifPhysicalLocation {
-                            artifact_location: SarifArtifactLocation { uri: f.url.clone() },
+                            artifact_location: SarifArtifactLocation {
+                                uri: utf8_percent_encode(&f.url, URI_ESCAPES).to_string(),
+                            },
                         },
                     }],
                     partial_fingerprints: SarifFingerprints {
                         primary_location_line_hash: f.fingerprint.clone(),
+                    },
+                    properties: SarifProperties {
+                        crawler: f.crawler.clone(),
+                        cohorts: f.cohorts.clone(),
                     },
                 }
             })
             .collect();
 
         let log = SarifLog {
-            schema: "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json".to_string(),
+            schema:
+                "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json"
+                    .to_string(),
             version: "2.1.0".to_string(),
             runs: vec![SarifRun {
                 tool: SarifTool {

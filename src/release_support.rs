@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crawlreplay_core::{
-    classify_crawler, verify_identity, CrawlerExposure, CrawlerIdentity, IdentityVerdict,
-    LogFormat, ObservedRequest,
+    classify_crawler, verify_identity, CrawlerExposure, CrawlerIdentity, FetcherConfig,
+    IdentityVerdict, LogFormat, ObservedRequest,
 };
 use crawlreplay_import::LogReader;
 use regex::Regex;
@@ -13,14 +14,14 @@ use time::OffsetDateTime;
 
 use crate::error::AppError;
 
-pub struct InputOptions<'a> {
-    pub files: &'a [PathBuf],
+pub struct InputOptions {
+    pub files: Vec<PathBuf>,
     pub drop_client_ip: bool,
-    pub log_format: &'a Option<LogFormat>,
+    pub log_format: Option<LogFormat>,
     pub verified_only: bool,
-    pub crawlers: &'a [String],
-    pub since: Option<&'a str>,
-    pub until: Option<&'a str>,
+    pub crawlers: Vec<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
 }
 
 pub struct ClassifiedRequest {
@@ -32,7 +33,7 @@ pub struct ClassifiedRequest {
 pub struct RequestGroup {
     pub request: ObservedRequest,
     pub request_count: u64,
-    pub crawlers: Vec<CrawlerExposure>,
+    pub crawlers: Vec<CrawlerSample>,
     pub cohorts: Vec<String>,
 }
 
@@ -42,23 +43,31 @@ pub struct PathCohort {
     matcher: Regex,
 }
 
+#[derive(Debug, Clone)]
+pub struct CrawlerSample {
+    pub exposure: CrawlerExposure,
+    pub source_ref: String,
+}
+
 struct GroupAccumulator {
     request: ObservedRequest,
     request_count: u64,
-    crawlers: BTreeMap<String, (CrawlerIdentity, u64)>,
+    crawlers: BTreeMap<String, CrawlerSample>,
 }
 
 const NGINX_TIME_FORMAT: &[FormatItem<'static>] = format_description!(
     "[day]/[month repr:short]/[year]:[hour]:[minute]:[second] [offset_hour sign:mandatory][offset_minute]"
 );
 
-pub fn import_classified(options: &InputOptions<'_>) -> Result<Vec<ClassifiedRequest>, AppError> {
+pub fn import_classified(options: &InputOptions) -> Result<Vec<ClassifiedRequest>, AppError> {
     let since = options
         .since
+        .as_deref()
         .map(|value| parse_time_bound(value, "since"))
         .transpose()?;
     let until = options
         .until
+        .as_deref()
         .map(|value| parse_time_bound(value, "until"))
         .transpose()?;
     if let (Some(since), Some(until)) = (since, until) {
@@ -70,7 +79,7 @@ pub fn import_classified(options: &InputOptions<'_>) -> Result<Vec<ClassifiedReq
     }
 
     let mut classified = Vec::new();
-    for path in options.files {
+    for path in &options.files {
         let source_id = path.display().to_string();
         let reader = LogReader::new(&source_id);
         let mut parser =
@@ -139,6 +148,26 @@ pub fn import_classified(options: &InputOptions<'_>) -> Result<Vec<ClassifiedReq
     Ok(classified)
 }
 
+pub fn fetcher_config(
+    concurrency: usize,
+    timeout: u64,
+    rate: f64,
+) -> Result<FetcherConfig, AppError> {
+    let min_interval = if rate == 0.0 {
+        Duration::ZERO
+    } else {
+        Duration::try_from_secs_f64(1.0 / rate).map_err(|_| {
+            AppError::InvalidArguments("requests per second is outside the supported range".into())
+        })?
+    };
+    Ok(FetcherConfig {
+        concurrency,
+        request_timeout: Duration::from_secs(timeout),
+        min_interval,
+        ..FetcherConfig::default()
+    })
+}
+
 pub fn group_requests(
     requests: Vec<ClassifiedRequest>,
     origin: &str,
@@ -153,26 +182,30 @@ pub fn group_requests(
             crawlers: BTreeMap::new(),
         });
         entry.request_count += 1;
-        let crawler_key = crawler_key(&classified.identity);
         let crawler = entry
             .crawlers
-            .entry(crawler_key)
-            .or_insert_with(|| (classified.identity.clone(), 0));
-        crawler.1 += 1;
+            .entry(classified.identity.key_slug())
+            .or_insert_with(|| CrawlerSample {
+                source_ref: format!(
+                    "{}:{}",
+                    classified.request.source_id, classified.request.record_number
+                ),
+                exposure: CrawlerExposure {
+                    identity: classified.identity,
+                    request_count: 0,
+                },
+            });
+        crawler.exposure.request_count += 1;
+        if entry.request.method == "HEAD" && classified.request.method == "GET" {
+            entry.request = classified.request;
+        }
     }
 
     groups
         .into_values()
         .map(|accumulator| {
-            let mut crawlers: Vec<CrawlerExposure> = accumulator
-                .crawlers
-                .into_values()
-                .map(|(identity, request_count)| CrawlerExposure {
-                    identity,
-                    request_count,
-                })
-                .collect();
-            crawlers.sort_by_key(CrawlerExposure::report_key);
+            let mut crawlers: Vec<_> = accumulator.crawlers.into_values().collect();
+            crawlers.sort_by_key(|sample| sample.exposure.report_key());
             RequestGroup {
                 cohorts: matching_cohorts(&accumulator.request.path, cohorts),
                 request: accumulator.request,
@@ -294,13 +327,6 @@ fn crawler_matches(identity: &CrawlerIdentity, filter: &str) -> bool {
         || identity.verdict.label().contains(&filter)
 }
 
-fn crawler_key(identity: &CrawlerIdentity) -> String {
-    format!(
-        "{:?}|{:?}|{:?}",
-        identity.family, identity.product, identity.verdict
-    )
-}
-
 fn matching_cohorts(path: &str, cohorts: &[PathCohort]) -> Vec<String> {
     cohorts
         .iter()
@@ -365,6 +391,7 @@ mod tests {
     #[test]
     fn groups_requests_by_url_and_crawler_identity() {
         let mut google_one = classified("Googlebot/2.1", "/products/one");
+        google_one.request.method = "HEAD".into();
         google_one.identity.verdict = IdentityVerdict::Verified;
         let mut google_two = classified("Googlebot/2.1", "/products/one");
         google_two.identity.verdict = IdentityVerdict::Verified;
@@ -376,8 +403,22 @@ mod tests {
             &[],
         );
         assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].request.method, "GET");
         assert_eq!(groups[0].request_count, 3);
         assert_eq!(groups[0].crawlers.len(), 2);
+    }
+
+    #[test]
+    fn request_rate_must_fit_a_timer_interval() {
+        assert!(fetcher_config(1, 1, 1e-24).is_err());
+        assert_eq!(
+            fetcher_config(1, 1, 0.0).unwrap().min_interval,
+            Duration::ZERO
+        );
+        assert_eq!(
+            fetcher_config(1, 1, 0.01).unwrap().min_interval,
+            Duration::from_secs(100)
+        );
     }
 
     #[test]

@@ -1,7 +1,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Integration test: policy replay with Nginx combined log.
 #[test]
@@ -134,6 +133,8 @@ fn test_policy_terminal() {
             "tests/fixtures/robots_new.txt",
             "--format",
             "terminal",
+            "--cohort",
+            "site=/*",
             "--drop-client-ip",
             "tests/fixtures/sample_nginx_combined.log",
         ])
@@ -146,6 +147,7 @@ fn test_policy_terminal() {
         "unexpected exit code: {exit_code}\nstderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("[site]"));
 }
 
 /// Integration test: policy replay with markdown output.
@@ -189,6 +191,8 @@ fn test_policy_sarif() {
             "tests/fixtures/robots_new.txt",
             "--format",
             "sarif",
+            "--cohort",
+            "site=/*",
             "--drop-client-ip",
             "tests/fixtures/sample_nginx_combined.log",
         ])
@@ -206,6 +210,24 @@ fn test_policy_sarif() {
     let json: serde_json::Value =
         serde_json::from_str(&stdout).expect("SARIF output should be valid JSON");
     assert_eq!(json["version"], "2.1.0");
+    let run = &json["runs"][0];
+    assert!(run["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(
+            |result| result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                .as_str()
+                .unwrap()
+                .contains("%3CREDACTED%3E")
+        ));
+    for result in run["results"].as_array().unwrap() {
+        let rule = &run["tool"]["driver"]["rules"][result["ruleIndex"].as_u64().unwrap() as usize];
+        assert_eq!(result["ruleId"], rule["id"]);
+        assert!(rule["shortDescription"]["text"].is_string());
+        assert!(result["properties"]["crawler"].is_string());
+        assert_eq!(result["properties"]["cohorts"], serde_json::json!(["site"]));
+    }
 }
 
 /// Integration test: verified-only filter.
@@ -452,24 +474,26 @@ fn test_policy_crawler_time_and_cohort_filters() {
 
 #[test]
 fn test_check_manifest_writes_multiple_reports() {
-    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let directory = tempfile::tempdir().unwrap();
-    let logs = repository.join("tests/fixtures/sample_nginx_json.log");
-    let old = repository.join("tests/fixtures/robots_old.txt");
-    let new = repository.join("tests/fixtures/robots_new.txt");
+    for name in ["sample_nginx_json.log", "robots_old.txt", "robots_new.txt"] {
+        std::fs::copy(
+            format!("tests/fixtures/{name}"),
+            directory.path().join(name),
+        )
+        .unwrap();
+    }
     let manifest = directory.path().join("crawlreplay.toml");
     std::fs::write(
         &manifest,
-        format!(
-            r#"version = 1
+        r#"version = 1
 
 [input]
-logs = ["{}"]
+logs = ["sample_nginx_json.log"]
 log_format = "nginx-json"
 
 [policy]
-old = "{}"
-new = "{}"
+old = "robots_old.txt"
+new = "robots_new.txt"
 
 [reports]
 formats = ["json", "html"]
@@ -478,10 +502,6 @@ directory = "reports"
 [thresholds.fail.newly_blocked]
 unique_urls = 100
 "#,
-            logs.display(),
-            old.display(),
-            new.display()
-        ),
     )
     .unwrap();
 
@@ -508,7 +528,8 @@ fn test_release_uses_baseline_snapshot() {
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = [0u8; 4096];
-        let _ = stream.read(&mut request).unwrap();
+        let count = stream.read(&mut request).unwrap();
+        assert!(request[..count].starts_with(b"GET /page "));
         stream
             .write_all(
                 b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<html><body><p>Candidate unavailable</p></body></html>",
@@ -520,7 +541,8 @@ fn test_release_uses_baseline_snapshot() {
     let log = directory.path().join("access.log");
     std::fs::write(
         &log,
-        r#"{"time_local":"2026-12-08T12:00:00Z","remote_addr":"66.249.64.1","request_method":"GET","request_uri":"/page","http_user_agent":"Googlebot/2.1","server_name":"baseline.example"}"#,
+        r#"{"time_local":"2026-12-08T12:00:00Z","remote_addr":"66.249.64.1","request_method":"HEAD","request_uri":"/page","http_user_agent":"Googlebot/2.1","server_name":"baseline.example"}
+{"request_method":"HEAD","request_uri":"/page","http_user_agent":"bingbot/2.0"}"#,
     )
     .unwrap();
     let snapshot = directory.path().join("baseline.json");
@@ -592,7 +614,22 @@ fn test_release_uses_baseline_snapshot() {
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let findings = report["findings"].as_array().unwrap();
-    assert!(!findings.is_empty());
+    let status: Vec<_> = findings
+        .iter()
+        .filter(|f| f["rule_id"] == "status_regression")
+        .collect();
+    assert_eq!(status.len(), 2);
+    for finding in status {
+        let line = if finding["crawler"].as_str().unwrap().starts_with("Google") {
+            1
+        } else {
+            2
+        };
+        assert_eq!(
+            finding["source_refs"],
+            serde_json::json!([format!("{}:{line}", log.display())])
+        );
+    }
     assert!(findings.iter().any(|finding| {
         finding["rule_id"] == "status_regression"
             && finding["crawler"] == "Google — Web search (verified)"
@@ -657,4 +694,57 @@ fn test_snapshot_create_is_gzip_and_redacts_query_values() {
     let pack: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(pack["schema_version"], "1.0.0");
     assert_eq!(pack["entries"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn combined_manifest_reads_stdin_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("old.txt"), "User-agent: *\nAllow: /\n").unwrap();
+    std::fs::write(dir.path().join("new.txt"), "User-agent: *\nDisallow: /\n").unwrap();
+    std::fs::write(dir.path().join("snapshot.json"), r#"{"schema_version":"1.0.0","tool_version":"0.2.0","origin":"https://example.com","entries":[]}"#).unwrap();
+    let manifest = dir.path().join("crawlreplay.toml");
+    std::fs::write(
+        &manifest,
+        r#"
+[input]
+logs = ["-"]
+[targets]
+candidate_origin = "https://preview.example"
+baseline_snapshot = "snapshot.json"
+[policy]
+old = "old.txt"
+new = "new.txt"
+[reports]
+formats = ["json"]
+"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crawlreplay"))
+        .arg("check")
+        .arg(manifest)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"request_method":"GET","request_uri":"/page","http_user_agent":"Googlebot/2.1"}"#,
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["summary"]["by_rule"],
+        serde_json::json!({"newly_blocked":1,"baseline_failure":1})
+    );
 }

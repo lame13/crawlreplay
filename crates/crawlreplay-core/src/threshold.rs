@@ -138,7 +138,7 @@ fn evaluate_rule_threshold(
     }
 
     if let Some(limit) = threshold.weighted_requests {
-        let total_requests: u64 = matching.iter().map(|finding| finding.request_count).sum();
+        let total_requests = crate::rule_request_count(&matching);
         if total_requests >= limit {
             reasons.push(format!(
                 "{rule_id}: {total_requests} weighted requests (threshold: {limit})"
@@ -216,6 +216,25 @@ mod tests {
             ..ThresholdConfig::default()
         };
         assert!(!evaluate_thresholds(&findings, &config).failed);
+    }
+
+    #[test]
+    fn multiple_hreflang_findings_count_each_crawlers_traffic_once() {
+        let google = finding("hreflang_changed", "/page", 3);
+        let mut bing = google.clone();
+        bing.crawler = Some("Bing".into());
+        bing.request_count = 2;
+        let findings = [google.clone(), google, bing];
+        let mut threshold = RuleThreshold {
+            weighted_requests: Some(6),
+            ..Default::default()
+        };
+        let mut reasons = Vec::new();
+        evaluate_rule_threshold(&findings, "hreflang_changed", &threshold, &mut reasons);
+        assert!(reasons.is_empty());
+        threshold.weighted_requests = Some(5);
+        evaluate_rule_threshold(&findings, "hreflang_changed", &threshold, &mut reasons);
+        assert_eq!(reasons.len(), 1);
     }
 
     #[test]

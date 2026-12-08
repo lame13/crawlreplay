@@ -272,20 +272,24 @@ async fn run(cli: Cli) -> Result<i32, AppError> {
             until,
             cohort,
         } => {
-            policy_cmd::execute(policy_cmd::PolicyArgs {
-                old,
-                new,
-                files,
-                format: map_format(format),
-                drop_client_ip,
-                verified_only,
-                log_format: log_format.map(map_log_format),
-                thresholds_path: thresholds,
-                crawlers: crawler,
-                since,
-                until,
-                cohorts: cohort,
-            })
+            policy_cmd::execute(
+                policy_cmd::PolicyArgs {
+                    old,
+                    new,
+                    format: map_format(format),
+                    thresholds_path: thresholds,
+                    cohorts: cohort,
+                },
+                release_support::InputOptions {
+                    files,
+                    drop_client_ip,
+                    verified_only,
+                    log_format: log_format.map(map_log_format),
+                    crawlers: crawler,
+                    since,
+                    until,
+                },
+            )
             .await
         }
         Command::Release {
@@ -310,28 +314,32 @@ async fn run(cli: Cli) -> Result<i32, AppError> {
             until,
             cohort,
         } => {
-            release_cmd::execute(release_cmd::ReleaseArgs {
-                origin,
-                baseline_origin,
-                baseline_snapshot,
-                files,
-                format: map_format(format),
-                concurrency,
-                timeout,
-                drop_client_ip,
-                max_urls,
-                seed,
-                log_format: log_format.map(map_log_format),
-                allow_private,
-                replay_query_values,
-                requests_per_second,
-                thresholds_path: thresholds,
-                verified_only,
-                crawlers: crawler,
-                since,
-                until,
-                cohorts: cohort,
-            })
+            release_cmd::execute(
+                release_cmd::ReleaseArgs {
+                    origin,
+                    baseline_origin,
+                    baseline_snapshot,
+                    format: map_format(format),
+                    concurrency,
+                    timeout,
+                    max_urls,
+                    seed,
+                    allow_private,
+                    replay_query_values,
+                    requests_per_second,
+                    thresholds_path: thresholds,
+                    cohorts: cohort,
+                },
+                release_support::InputOptions {
+                    files,
+                    drop_client_ip,
+                    verified_only,
+                    log_format: log_format.map(map_log_format),
+                    crawlers: crawler,
+                    since,
+                    until,
+                },
+            )
             .await
         }
         Command::Snapshot { command } => match command {
@@ -354,25 +362,29 @@ async fn run(cli: Cli) -> Result<i32, AppError> {
                 since,
                 until,
             } => {
-                snapshot_cmd::execute(snapshot_cmd::SnapshotArgs {
-                    origin,
-                    output,
-                    force,
-                    files,
-                    concurrency,
-                    timeout,
-                    drop_client_ip,
-                    max_urls,
-                    seed,
-                    log_format: log_format.map(map_log_format),
-                    allow_private,
-                    replay_query_values,
-                    requests_per_second,
-                    verified_only,
-                    crawlers: crawler,
-                    since,
-                    until,
-                })
+                snapshot_cmd::execute(
+                    snapshot_cmd::SnapshotArgs {
+                        origin,
+                        output,
+                        force,
+                        concurrency,
+                        timeout,
+                        max_urls,
+                        seed,
+                        allow_private,
+                        replay_query_values,
+                        requests_per_second,
+                    },
+                    release_support::InputOptions {
+                        files,
+                        drop_client_ip,
+                        verified_only,
+                        log_format: log_format.map(map_log_format),
+                        crawlers: crawler,
+                        since,
+                        until,
+                    },
+                )
                 .await
             }
         },

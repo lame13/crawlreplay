@@ -5,6 +5,7 @@ use crawlreplay_core::{LogFormat, OutputFormat, ThresholdConfig};
 use serde::Deserialize;
 
 use crate::error::AppError;
+use crate::release_support::InputOptions;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,13 +105,7 @@ pub enum ReportFormat {
 
 pub struct ResolvedManifest {
     pub targets: Targets,
-    pub logs: Vec<PathBuf>,
-    pub log_format: Option<LogFormat>,
-    pub verified_only: bool,
-    pub drop_client_ip: bool,
-    pub crawlers: Vec<String>,
-    pub since: Option<String>,
-    pub until: Option<String>,
+    pub input: InputOptions,
     pub replay: ReplaySpec,
     pub policy: Option<(PathBuf, PathBuf)>,
     pub formats: Vec<OutputFormat>,
@@ -154,6 +149,25 @@ pub fn load_manifest(path: &Path) -> Result<ResolvedManifest, AppError> {
         return Err(AppError::InvalidArguments(
             "manifest replay.requests_per_second must be finite and non-negative".to_string(),
         ));
+    }
+
+    if manifest.replay.max_urls == Some(0) {
+        return Err(AppError::InvalidArguments(
+            "manifest replay.max_urls must be at least 1".into(),
+        ));
+    }
+    match (
+        &manifest.targets.candidate_origin,
+        &manifest.targets.baseline_origin,
+        &manifest.targets.baseline_snapshot,
+    ) {
+        (None, None, None) if manifest.policy.is_some() => {}
+        (Some(_), Some(_), None) | (Some(_), None, Some(_)) => {}
+        _ => {
+            return Err(AppError::InvalidArguments(
+                "a release check needs candidate_origin and one of baseline_origin or baseline_snapshot; for policy alone, omit targets".into(),
+            ));
+        }
     }
 
     let base = path.parent().unwrap_or_else(|| Path::new("."));
@@ -205,13 +219,15 @@ pub fn load_manifest(path: &Path) -> Result<ResolvedManifest, AppError> {
 
     Ok(ResolvedManifest {
         targets,
-        logs,
-        log_format: manifest.input.log_format.map(map_log_format),
-        verified_only: manifest.input.verified_only.unwrap_or(false),
-        drop_client_ip: manifest.input.drop_client_ip.unwrap_or(true),
-        crawlers: manifest.input.crawlers.unwrap_or_default(),
-        since: manifest.input.since,
-        until: manifest.input.until,
+        input: InputOptions {
+            files: logs,
+            log_format: manifest.input.log_format.map(map_log_format),
+            verified_only: manifest.input.verified_only.unwrap_or(false),
+            drop_client_ip: manifest.input.drop_client_ip.unwrap_or(true),
+            crawlers: manifest.input.crawlers.unwrap_or_default(),
+            since: manifest.input.since,
+            until: manifest.input.until,
+        },
         replay: manifest.replay,
         policy,
         formats,
@@ -254,6 +270,29 @@ fn map_output_format(format: ReportFormat) -> OutputFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_incomplete_release_settings_even_with_a_policy() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("crawlreplay.toml");
+        for setting in [
+            "[targets]\nbaseline_origin = 'https://example.com'",
+            "[targets]\ncandidate_origin = 'https://example.com'",
+            "[replay]\nmax_urls = 0",
+        ] {
+            std::fs::write(
+                &path,
+                format!(
+                    "[input]\nlogs = ['-']\n[policy]\nold = 'old.txt'\nnew = 'new.txt'\n{setting}"
+                ),
+            )
+            .unwrap();
+            assert!(matches!(
+                load_manifest(&path),
+                Err(AppError::InvalidArguments(_))
+            ));
+        }
+    }
 
     #[test]
     fn manifest_paths_are_relative_to_the_manifest() {

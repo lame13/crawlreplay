@@ -77,7 +77,7 @@ Each threshold object accepts:
 | `identity` | Filter by crawler label or verdict (case-insensitive substring) |
 | `cohort` | Filter by an exact named path cohort |
 | `unique_urls` | Fail if unique URL count >= this value |
-| `weighted_requests` | Fail if total request count >= this value |
+| `weighted_requests` | Fail when the affected traffic reaches this many requests. Each URL and crawler counts once per rule, even if several links on the page changed. |
 
 At least one count must be set for each configured rule. Use a value of `1`
 to fail on the first match. An `identity` filter matches the finding's crawler
