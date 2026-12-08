@@ -2,6 +2,10 @@
 
 ## [0.2.1] - 2026-12-08
 
+- Updated the dependencies used for HTTPS, JSON, and URL handling to address
+  security advisories. Timestamp filters still accept both RFC 3339 and Nginx
+  log dates on Rust 1.86.
+
 - A manifest can now run both checks on logs piped through stdin. Both checks
   see the same requests. Incomplete release targets and a zero URL limit now
   produce a configuration error.

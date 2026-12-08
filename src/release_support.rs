@@ -2,15 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::{DateTime, FixedOffset};
 use crawlreplay_core::{
     classify_crawler, verify_identity, CrawlerExposure, CrawlerIdentity, FetcherConfig,
     IdentityVerdict, LogFormat, ObservedRequest,
 };
 use crawlreplay_import::LogReader;
 use regex::Regex;
-use time::format_description::FormatItem;
-use time::macros::format_description;
-use time::OffsetDateTime;
 
 use crate::error::AppError;
 
@@ -54,10 +52,6 @@ struct GroupAccumulator {
     request_count: u64,
     crawlers: BTreeMap<String, CrawlerSample>,
 }
-
-const NGINX_TIME_FORMAT: &[FormatItem<'static>] = format_description!(
-    "[day]/[month repr:short]/[year]:[hour]:[minute]:[second] [offset_hour sign:mandatory][offset_minute]"
-);
 
 pub fn import_classified(options: &InputOptions) -> Result<Vec<ClassifiedRequest>, AppError> {
     let since = options
@@ -298,7 +292,7 @@ impl PathCohort {
     }
 }
 
-fn parse_time_bound(value: &str, label: &str) -> Result<OffsetDateTime, AppError> {
+fn parse_time_bound(value: &str, label: &str) -> Result<DateTime<FixedOffset>, AppError> {
     parse_timestamp(value).ok_or_else(|| {
         AppError::InvalidArguments(format!(
             "--{label} must be RFC 3339 or Nginx log time, got an unsupported value"
@@ -306,11 +300,11 @@ fn parse_time_bound(value: &str, label: &str) -> Result<OffsetDateTime, AppError
     })
 }
 
-fn parse_timestamp(value: &str) -> Option<OffsetDateTime> {
+fn parse_timestamp(value: &str) -> Option<DateTime<FixedOffset>> {
     let value = value.trim();
-    OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+    DateTime::parse_from_rfc3339(value)
         .ok()
-        .or_else(|| OffsetDateTime::parse(value, NGINX_TIME_FORMAT).ok())
+        .or_else(|| DateTime::parse_from_str(value, "%d/%b/%Y:%H:%M:%S %z").ok())
 }
 
 fn crawler_matches(identity: &CrawlerIdentity, filter: &str) -> bool {
@@ -433,7 +427,9 @@ mod tests {
 
     #[test]
     fn parses_both_supported_timestamp_shapes() {
-        assert!(parse_timestamp("2026-12-08T12:30:00+07:00").is_some());
-        assert!(parse_timestamp("08/Dec/2026:12:30:00 +0700").is_some());
+        let utc = parse_timestamp("2026-12-08T05:30:00Z").unwrap();
+        assert_eq!(parse_timestamp("2026-12-08T12:30:00+07:00"), Some(utc));
+        assert_eq!(parse_timestamp("08/Dec/2026:12:30:00 +0700"), Some(utc));
+        assert!(parse_timestamp("31/Feb/2026:12:30:00 +0700").is_none());
     }
 }
