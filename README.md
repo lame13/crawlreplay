@@ -27,7 +27,8 @@ crawlreplay --version
 ~~~
 
 No local build or check command pushes a repository or publishes a release.
-The release workflow runs only when a `v*` tag is pushed.
+Pushing a `v*` tag starts the release build. Maintainers can also run the
+Release workflow manually for an existing tag after a packaging fix.
 
 ## Prebuilt binaries
 
